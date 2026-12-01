@@ -185,7 +185,7 @@ export function wrapAnsiLine(line: string, maxWidth: number): string[] {
 }
 
 /**
- * Renders lightweight Markdown into ANSI-styled lines for terminal transcript display.
+ * Renders lightweight Markdown (including aligned CJK-aware tables!) into ANSI-styled lines.
  */
 export function renderMarkdownLines(markdown: string, maxWidth: number): string[] {
 	const rawLines = markdown.replace(/\r\n/g, "\n").split("\n");
@@ -193,19 +193,20 @@ export function renderMarkdownLines(markdown: string, maxWidth: number): string[
 	let inCodeFence = false;
 	let codeLang = "";
 
-	for (const raw of rawLines) {
+	for (let idx = 0; idx < rawLines.length; idx++) {
+		const raw = rawLines[idx]!;
 		const fenceMatch = raw.match(/^```([a-zA-Z0-9_+-]*)\s*$/);
 		if (fenceMatch) {
 			if (!inCodeFence) {
 				inCodeFence = true;
 				codeLang = fenceMatch[1] ?? "";
 				const label = codeLang ? ` ${codeLang} ` : "";
-				const ruleLen = Math.max(4, Math.min(maxWidth - 4, 40) - label.length);
-				out.push(`${ANSI.fgGray}┌─${ANSI.fgCyan}${label}${ANSI.fgGray}${"─".repeat(ruleLen)}${ANSI.reset}`);
+				const ruleLen = Math.max(4, Math.min(maxWidth - 4, 36) - label.length);
+				out.push(`${ANSI.fgGray}┌─${ANSI.fgSoftCyan}${label}${ANSI.fgGray}${"─".repeat(ruleLen)}${ANSI.reset}`);
 			} else {
 				inCodeFence = false;
 				codeLang = "";
-				out.push(`${ANSI.fgGray}└${"─".repeat(Math.max(4, Math.min(maxWidth - 3, 40)))}${ANSI.reset}`);
+				out.push(`${ANSI.fgGray}└${"─".repeat(Math.max(4, Math.min(maxWidth - 3, 36)))}${ANSI.reset}`);
 			}
 			continue;
 		}
@@ -215,6 +216,22 @@ export function renderMarkdownLines(markdown: string, maxWidth: number): string[
 			for (const w of codeWrapped) {
 				out.push(`${ANSI.fgGray}│ ${ANSI.fgWhite}${w}${ANSI.reset}`);
 			}
+			continue;
+		}
+
+		// Markdown table block detection: header row + separator row (`| --- | --- |`)
+		if (
+			raw.trim().startsWith("|") &&
+			idx + 1 < rawLines.length &&
+			isTableSeparatorLine(rawLines[idx + 1]!)
+		) {
+			const tableRows: string[][] = [parseTableRow(raw)];
+			idx += 1; // skip separator row
+			while (idx + 1 < rawLines.length && rawLines[idx + 1]!.trim().startsWith("|")) {
+				idx += 1;
+				tableRows.push(parseTableRow(rawLines[idx]!));
+			}
+			out.push(...renderTableRows(tableRows, maxWidth));
 			continue;
 		}
 
@@ -256,6 +273,87 @@ export function renderMarkdownLines(markdown: string, maxWidth: number): string[
 		// Regular paragraph line
 		const styled = formatInlineMarkdown(raw);
 		out.push(...wrapAnsiLine(styled, maxWidth));
+	}
+
+	return out;
+}
+
+function isTableSeparatorLine(line: string): boolean {
+	const trimmed = line.trim();
+	if (!trimmed.includes("-")) return false;
+	return /^\|?(\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(trimmed);
+}
+
+function parseTableRow(line: string): string[] {
+	let trimmed = line.trim();
+	if (trimmed.startsWith("|")) trimmed = trimmed.slice(1);
+	if (trimmed.endsWith("|")) trimmed = trimmed.slice(0, -1);
+	return trimmed.split("|").map((cell) => cell.trim());
+}
+
+/**
+ * Renders a Markdown table with clean Codex/Pi-style borderless aligned columns
+ * and CJK-accurate display width balancing.
+ */
+function renderTableRows(rows: string[][], maxWidth: number): string[] {
+	if (rows.length === 0) return [];
+	const colCount = Math.max(...rows.map((r) => r.length));
+	if (colCount === 0) return [];
+
+	const gap = 2;
+	const totalGap = gap * Math.max(0, colCount - 1);
+	const available = Math.max(colCount * 4, maxWidth - totalGap);
+
+	// Natural width per column
+	const natural = new Array<number>(colCount).fill(3);
+	for (const row of rows) {
+		for (let c = 0; c < colCount; c++) {
+			const formatted = formatInlineMarkdown(row[c] ?? "");
+			natural[c] = Math.max(natural[c]!, displayWidth(formatted));
+		}
+	}
+
+	// Shrink widest columns proportionally only if total exceeds terminal width
+	const widths = [...natural];
+	let sum = widths.reduce((a, b) => a + b, 0);
+	while (sum > available) {
+		let maxIdx = 0;
+		for (let c = 1; c < colCount; c++) {
+			if (widths[c]! > widths[maxIdx]!) maxIdx = c;
+		}
+		if (widths[maxIdx]! <= 6) break;
+		widths[maxIdx]!--;
+		sum--;
+	}
+
+	const out: string[] = [];
+	const padSep = " ".repeat(gap);
+
+	// Header row
+	const header = rows[0]!;
+	const headerCells: string[] = [];
+	for (let c = 0; c < colCount; c++) {
+		const w = widths[c]!;
+		const cell = truncateToWidth(formatInlineMarkdown(header[c] ?? ""), w);
+		headerCells.push(`${ANSI.fgSoftCyan}${padRightToWidth(cell, w)}${ANSI.reset}`);
+	}
+	out.push(headerCells.join(padSep));
+
+	// Clean thin horizontal rule under header
+	const ruleWidth = Math.min(maxWidth, widths.reduce((a, b) => a + b, 0) + totalGap);
+	out.push(`${ANSI.fgGray}${"─".repeat(Math.max(4, ruleWidth))}${ANSI.reset}`);
+
+	// Body rows
+	for (let r = 1; r < rows.length; r++) {
+		const row = rows[r]!;
+		const cells: string[] = [];
+		for (let c = 0; c < colCount; c++) {
+			const w = widths[c]!;
+			const formatted = formatInlineMarkdown(row[c] ?? "");
+			const cell = truncateToWidth(formatted, w);
+			cells.push(padRightToWidth(cell, w));
+		}
+		out.push(cells.join(padSep));
 	}
 
 	return out;

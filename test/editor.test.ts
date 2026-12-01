@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { displayWidth, wrapAnsiLine } from "../src/tui/ansi.ts";
+import { displayWidth, renderMarkdownLines, stripAnsi, wrapAnsiLine } from "../src/tui/ansi.ts";
 import { LineEditor } from "../src/tui/editor.ts";
+import { filterSelectOptions } from "../src/tui/renderer.ts";
 
 test("displayWidth & wrapAnsiLine handle CJK wide characters and ANSI styles accurately", () => {
 	assert.equal(displayWidth("hello"), 5);
@@ -52,4 +53,34 @@ test("LineEditor supports CJK editing, multiline layout, history, and slash tab 
 	const matches = editor.completeSlashCommand(["/connect", "/compact", "/help"]);
 	assert.deepEqual(matches, ["/connect"]);
 	assert.equal(editor.value, "/connect ");
+});
+
+test("renderMarkdownLines renders CJK-aligned Markdown tables without raw pipe separators", () => {
+	const md = [
+		"| 路径 | 大小 | 内容 |",
+		"|---|---|---|",
+		"| AGENTS.md | 8K | 工作区规则 |",
+		"| docs/ | 60K | 架构说明 |",
+	].join("\n");
+	const lines = renderMarkdownLines(md, 80).map(stripAnsi);
+	assert.equal(lines.length, 4);
+	// No raw `|---|---|---|` pipes remaining
+	assert.ok(!lines.some((l) => l.includes("|---")));
+	// Header rule is rendered with clean Unicode horizontal lines
+	assert.match(lines[1]!, /^─+$/);
+	// Columns align to equal cell widths
+	assert.equal(displayWidth(lines[0]!), displayWidth(lines[2]!));
+	assert.equal(displayWidth(lines[2]!), displayWidth(lines[3]!));
+});
+
+test("filterSelectOptions matches against label, meta, and searchText", () => {
+	const filtered = filterSelectOptions(
+		[
+			{ label: "deepseek-v4.1-flash", meta: "deepseek · 128k", value: "deepseek/deepseek-v4.1-flash" },
+			{ label: "claude-sonnet-4", meta: "anthropic · 200k", value: "anthropic/claude-sonnet-4" },
+		],
+		"anthropic",
+	);
+	assert.equal(filtered.length, 1);
+	assert.equal(filtered[0]?.value, "anthropic/claude-sonnet-4");
 });

@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.0] - 2026-12-01
+
+### Changed
+- Redesigned `/resume`, `/model`, `/skills`, `/ssh`, `confirm`, and `input` modals as **inline bottom-docked panels** (between clean horizontal rules on transparent terminal background), matching official Pi's `ctx.ui.select()` and Codex CLI's picker layout.
+- Added crisp two-column right-aligned metadata to all pickers (timestamps, message counts, providers, context windows).
+- Removed opaque dark header background in favor of a transparent top status line + hairline divider, blending naturally with any terminal theme.
+- Cleared stale loading toasts as soon as interactive pickers open.
+
+### Added
+- **CJK-aware Markdown table renderer**: aligns columns accurately across CJK & ASCII text with clean horizontal header rules instead of raw `|---|---|---|` text.
+
 ## [0.2.0] - 2026-12-01
 
 ### Changed

@@ -31,7 +31,9 @@ import type { RpcTransport, TransportExitInfo } from "../transport/types.ts";
 import { LineEditor } from "./editor.ts";
 import {
 	type ActiveModal,
+	filterSelectOptions,
 	type RenderState,
+	type SelectOptionItem,
 	type SlashSuggestion,
 	type TranscriptAssistantItem,
 	type TranscriptToolItem,
@@ -997,10 +999,14 @@ export class PiTuiApp {
 		}
 
 		const activePath = this.state.sessionState?.sessionFile;
-		type Entry = { label: string; run: () => void };
+		type Entry = { option: SelectOptionItem; run: () => void };
 		const entries: Entry[] = [
 			{
-				label: "+ New blank session",
+				option: {
+					label: "+ New blank session",
+					meta: "fresh thread",
+					value: "__new__",
+				},
 				run: () => {
 					void this.client
 						.newSession()
@@ -1024,13 +1030,18 @@ export class PiTuiApp {
 		];
 
 		for (const s of sessions) {
-			const isCurrent = activePath && s.path === activePath;
+			const isCurrent = Boolean(activePath && s.path === activePath);
 			const title = s.name?.trim() || s.firstMessage || `Session ${s.id.slice(0, 8)}`;
 			const age = formatRelativeTime(s.modifiedMs);
 			const dirSuffix = showAllDirs && s.cwd ? ` · ${s.cwd.split("/").slice(-2).join("/")}` : "";
-			const label = `${isCurrent ? "● " : "  "}${title.slice(0, 62)}  (${age} · ${s.messageCount} msgs${dirSuffix})`;
 			entries.push({
-				label,
+				option: {
+					label: title,
+					meta: `${age} · ${s.messageCount} msgs${dirSuffix}`,
+					value: s.path,
+					active: isCurrent,
+					searchText: `${s.id} ${s.cwd}`,
+				},
 				run: () => {
 					if (isCurrent) {
 						this.showToast("Already on this session.");
@@ -1065,24 +1076,28 @@ export class PiTuiApp {
 
 		if (!showAllDirs && this.config.sshTarget?.remotePath) {
 			entries.push({
-				label: "… Show sessions from all directories on this host",
+				option: {
+					label: "Show sessions from all directories on this host…",
+					meta: "all dirs",
+					value: "__all__",
+				},
 				run: () => {
 					void this.openSessionPicker(true);
 				},
 			});
 		}
 
-		const hostLabel = this.config.sshTarget ? `on ${this.config.sshTarget.host}` : "Local";
+		const hostLabel = this.config.sshTarget ? this.config.sshTarget.host : "local";
 		this.openModal({
 			kind: "select",
-			title: `Resume Session (${hostLabel} · ${sessions.length} found)`,
-			options: entries.map((e) => e.label),
+			title: `Resume Session · ${hostLabel}`,
+			options: entries.map((e) => e.option),
 			selectedIndex: 0,
 			searchable: true,
 			filterQuery: "",
-			onResolve: (choice) => {
-				if (!choice) return;
-				const match = entries.find((e) => e.label === choice);
+			onResolve: (val) => {
+				if (!val) return;
+				const match = entries.find((e) => e.option.value === val);
 				match?.run();
 			},
 		});
@@ -1104,31 +1119,36 @@ export class PiTuiApp {
 			const currentKey = this.state.sessionState?.model
 				? `${this.state.sessionState.model.provider}/${this.state.sessionState.model.id}`
 				: "";
-			const options = models.map((m) => {
+			const options: SelectOptionItem[] = models.map((m) => {
 				const key = `${m.provider}/${m.id}`;
-				const mark = key === currentKey ? "★ " : "  ";
-				return `${mark}${key}${m.name && m.name !== m.id ? ` — ${m.name}` : ""}`;
+				const ctxTag = m.contextWindow ? `${Math.round(m.contextWindow / 1000)}k` : "";
+				return {
+					label: m.id,
+					meta: [m.provider, ctxTag].filter(Boolean).join(" · "),
+					value: key,
+					active: key === currentKey,
+					searchText: `${m.provider} ${m.name ?? ""}`,
+				};
 			});
-			const currentIdx = Math.max(0, models.findIndex((m) => `${m.provider}/${m.id}` === currentKey));
-			const hostLabel = this.config.sshTarget ? `on ${this.config.sshTarget.host}` : "Local";
+			const currentIdx = Math.max(0, options.findIndex((o) => o.active));
+			const hostLabel = this.config.sshTarget ? this.config.sshTarget.host : "local";
 
 			this.openModal({
 				kind: "select",
-				title: `Select Model (${hostLabel} · ${models.length} available)`,
+				title: `Select Model · ${hostLabel}`,
 				options,
 				selectedIndex: currentIdx,
 				searchable: true,
 				filterQuery: "",
 				onResolve: (choice) => {
 					if (!choice) return;
-					const idx = options.indexOf(choice);
-					const chosen = models[idx];
+					const chosen = models.find((m) => `${m.provider}/${m.id}` === choice);
 					if (!chosen) return;
 					void this.client
 						.setModel(chosen.provider, chosen.id)
 						.then(() => this.refreshStateAndStats())
 						.then(() => {
-							this.showToast(`Model switched to ${chosen.provider}/${chosen.id}`);
+							this.showToast(`Model: ${chosen.provider}/${chosen.id}`);
 							this.scheduleRender();
 						})
 						.catch((err) => {
@@ -1157,25 +1177,24 @@ export class PiTuiApp {
 				this.scheduleRender();
 				return;
 			}
-			const options = this.serverCommands.map(
-				(c) => `/${c.name}  [${c.source}]${c.description ? ` — ${c.description}` : ""}`,
-			);
-			const hostLabel = this.config.sshTarget ? `on ${this.config.sshTarget.host}` : "Local";
+			const options: SelectOptionItem[] = this.serverCommands.map((c) => ({
+				label: `/${c.name}${c.description ? `  ${c.description}` : ""}`,
+				meta: c.source,
+				value: c.name,
+				searchText: `${c.name} ${c.description ?? ""} ${c.source}`,
+			}));
+			const hostLabel = this.config.sshTarget ? this.config.sshTarget.host : "local";
 			this.openModal({
 				kind: "select",
-				title: `Skills & Commands (${hostLabel} · ${this.serverCommands.length})`,
+				title: `Skills & Commands · ${hostLabel}`,
 				options,
 				selectedIndex: 0,
 				searchable: true,
 				filterQuery: initialFilter,
 				onResolve: (choice) => {
 					if (!choice) return;
-					const idx = options.indexOf(choice);
-					const cmd = this.serverCommands[idx];
-					if (!cmd) return;
-					// Pre-fill `/name ` so user can either press Enter immediately or append arguments.
-					this.editor.setValue(`/${cmd.name} `);
-					this.showToast(`Selected /${cmd.name} — add args if needed and press Enter.`);
+					this.editor.setValue(`/${choice} `);
+					this.showToast(`Selected /${choice} — press Enter to run.`);
 					this.scheduleRender();
 				},
 			});
@@ -2251,10 +2270,7 @@ export class PiTuiApp {
 			return;
 		}
 		if (modal.kind === "select") {
-			const query = (modal.filterQuery ?? "").trim().toLowerCase();
-			const filtered = query
-				? modal.options.filter((opt) => opt.toLowerCase().includes(query))
-				: modal.options;
+			const filtered = filterSelectOptions(modal.options, modal.filterQuery ?? "");
 			const count = Math.max(1, filtered.length);
 
 			if (kind === "up") {
@@ -2266,7 +2282,7 @@ export class PiTuiApp {
 				modal.selectedIndex = 0;
 			} else if (kind === "enter") {
 				const safeIdx = Math.max(0, Math.min(modal.selectedIndex, filtered.length - 1));
-				const chosen = filtered[safeIdx] ?? null;
+				const chosen = filtered[safeIdx]?.value ?? null;
 				this.closeModal();
 				modal.onResolve(chosen);
 				return;
@@ -2294,6 +2310,7 @@ export class PiTuiApp {
 	}
 
 	private openModal(modal: ActiveModal): void {
+		this.state.statusToast = undefined;
 		this.state.modal = modal;
 		this.scheduleRender();
 	}

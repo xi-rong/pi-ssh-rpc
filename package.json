@@ -1,6 +1,6 @@
 {
   "name": "pi-ssh-rpc",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Zero-latency local CLI/TUI & official Pi package for 100% server-hosted remote Pi over SSH RPC (with /ssh switching & persistent reattachable sessions)",
   "type": "module",
   "license": "MIT",
