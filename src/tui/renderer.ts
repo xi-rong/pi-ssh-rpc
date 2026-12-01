@@ -97,9 +97,9 @@ export interface RenderState {
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 /**
- * Full-screen synchronized-output terminal renderer.
- * Renders header, scrollable transcript, extension widgets, queue panel, local input dock,
- * footer bar, and modal dialog overlays with zero flicker.
+ * Full-screen synchronized-output terminal renderer styled to visually match
+ * official Pi's calm, borderless aesthetic (two-line horizontal rule input +
+ * 2-line minimal footer + clear, subtle SSH indicator).
  */
 export class TuiRenderer {
 	private readonly stream: NodeJS.WriteStream;
@@ -130,7 +130,6 @@ export class TuiRenderer {
 		if (this.enteredAltScreen) return;
 		this.enteredAltScreen = true;
 		process.on("exit", this.onProcessExit);
-		// Enter alt screen, enable bracketed paste, enable SGR mouse wheel reporting.
 		this.stream.write("\x1b[?1049h\x1b[?2004h\x1b[?1000h\x1b[?1006h\x1b[2J\x1b[H");
 	}
 
@@ -154,7 +153,7 @@ export class TuiRenderer {
 		const cols = this.columns;
 		const rows = this.rows;
 
-		// 1. Header bar (1 line)
+		// 1. Minimal top SSH status strip (calm Pi styling, unmistakable remote indicator)
 		const headerLine = this.buildHeaderLine(state, cols);
 
 		// 2. Extension widgets (above editor)
@@ -162,7 +161,7 @@ export class TuiRenderer {
 		for (const [, widget] of state.extensionWidgets) {
 			if (widget.placement === "aboveEditor") {
 				for (const wl of widget.lines.slice(0, 6)) {
-					widgetLines.push(` ${ANSI.fgCyan}▎${ANSI.reset} ${truncateToWidth(wl, cols - 4)}`);
+					widgetLines.push(` ${ANSI.fgMutedBlue}│${ANSI.reset} ${truncateToWidth(wl, cols - 4)}`);
 				}
 			}
 		}
@@ -173,9 +172,7 @@ export class TuiRenderer {
 			const parts: string[] = [];
 			if (state.steeringQueue.length > 0) parts.push(`steer(${state.steeringQueue.length})`);
 			if (state.followUpQueue.length > 0) parts.push(`followUp(${state.followUpQueue.length})`);
-			queueLines.push(
-				` ${ANSI.fgYellow}⏳ Queued: ${parts.join(", ")} — Esc/Ctrl+C to clear & restore${ANSI.reset}`,
-			);
+			queueLines.push(` ${ANSI.fgSoftYellow}queued: ${parts.join(", ")} (esc to clear)${ANSI.reset}`);
 		}
 
 		// 4. Live slash-command dropdown menu OR toast/hint
@@ -187,31 +184,30 @@ export class TuiRenderer {
 				Math.min(state.slashSelectedIndex - Math.floor(maxShown / 2), state.slashSuggestions.length - maxShown),
 			);
 			const slice = state.slashSuggestions.slice(start, start + maxShown);
-			const cmdColW = Math.min(22, Math.max(12, ...slice.map((s) => displayWidth(s.command) + 2)));
+			const cmdColW = Math.min(20, Math.max(12, ...slice.map((s) => displayWidth(s.command) + 2)));
 			for (let i = 0; i < slice.length; i++) {
 				const absIdx = start + i;
 				const item = slice[i]!;
 				const isSel = absIdx === state.slashSelectedIndex;
-				const prefix = isSel ? "▸ " : "  ";
+				const prefix = isSel ? "→ " : "  ";
 				const cmdPart = padRightToWidth(item.command, cmdColW);
 				const descMax = Math.max(10, cols - 6 - cmdColW);
 				const descPart = truncateToWidth(item.description, descMax);
 				if (isSel) {
-					noticeLines.push(
-						` ${ANSI.bgSelected}${ANSI.fgBrightWhite}${ANSI.bold}${prefix}${cmdPart}${ANSI.reset}${ANSI.bgSelected}${ANSI.fgWhite}${padRightToWidth(descPart, descMax)} ${ANSI.reset}`,
-					);
+					noticeLines.push(` ${ANSI.fgSoftPurple}${prefix}${cmdPart}${descPart}${ANSI.reset}`);
 				} else {
-					noticeLines.push(` ${ANSI.fgBrightCyan}${prefix}${cmdPart}${ANSI.fgGray}${descPart}${ANSI.reset}`);
+					noticeLines.push(` ${ANSI.fgWhite}${prefix}${cmdPart}${ANSI.fgGray}${descPart}${ANSI.reset}`);
 				}
 			}
 		} else if (state.completionHint) {
 			noticeLines.push(` ${ANSI.fgGray}${truncateToWidth(state.completionHint, cols - 2)}${ANSI.reset}`);
 		} else if (state.statusToast) {
-			noticeLines.push(` ${ANSI.fgBrightYellow}${truncateToWidth(state.statusToast, cols - 2)}${ANSI.reset}`);
+			noticeLines.push(` ${ANSI.fgSoftYellow}${truncateToWidth(state.statusToast, cols - 2)}${ANSI.reset}`);
 		}
 
-		// 5. Input box layout (1..6 visible editor rows + top/bottom borders)
-		const innerWidth = Math.max(10, cols - 4);
+		// 5. Official Pi-style borderless two-divider input area
+		const promptPrefix = "> ";
+		const innerWidth = Math.max(10, cols - 3);
 		const layout = editor.layout(innerWidth);
 		const maxVisibleInputRows = Math.min(6, Math.max(1, Math.floor(rows / 4)));
 		const visibleInputRows = Math.min(maxVisibleInputRows, Math.max(1, layout.lines.length));
@@ -222,35 +218,32 @@ export class TuiRenderer {
 		const visibleEditorSlice = layout.lines.slice(inputScrollTop, inputScrollTop + visibleInputRows);
 
 		const isStreaming = Boolean(state.sessionState?.isStreaming);
-		const inputBorderColor = isStreaming ? ANSI.fgYellow : state.connected ? ANSI.fgCyan : ANSI.fgRed;
-		const promptLabel = isStreaming ? " steer / prompt " : " prompt ";
-		const topRuleLen = Math.max(1, cols - 3 - displayWidth(promptLabel));
-		const inputBoxLines: string[] = [
-			`${inputBorderColor}╭─${ANSI.bold}${promptLabel}${ANSI.reset}${inputBorderColor}${"─".repeat(topRuleLen)}╮${ANSI.reset}`,
-		];
+		const ruleColor = !state.connected ? ANSI.fgRed : isStreaming ? ANSI.fgSoftYellow : ANSI.fgMutedBlue;
+		const rule = `${ruleColor}${"─".repeat(cols)}${ANSI.reset}`;
 
+		const inputBoxLines: string[] = [rule];
 		for (let i = 0; i < visibleInputRows; i++) {
 			const rawLine = visibleEditorSlice[i] ?? "";
 			const isPlaceholder = editor.value.length === 0 && i === 0;
+			const gutter = i === 0 ? `${ANSI.fgGray}${promptPrefix}${ANSI.reset}` : "  ";
 			const content = isPlaceholder
 				? `${ANSI.fgGray}${truncateToWidth(
 						isStreaming
-							? "Type to steer active run (Enter: steer, Alt+Enter: newline, Esc: abort)..."
-							: "Ask Pi anything... (/help, /model, /thinking, !cmd, Alt+Enter: newline)",
+							? "Type to steer active run (esc to interrupt)..."
+							: "Type a message, / for commands, ! for remote bash...",
 						innerWidth,
 					)}${ANSI.reset}`
 				: rawLine;
-			inputBoxLines.push(
-				`${inputBorderColor}│${ANSI.reset} ${padRightToWidth(content, innerWidth)} ${inputBorderColor}│${ANSI.reset}`,
-			);
+			inputBoxLines.push(`${gutter}${content}`);
 		}
-		inputBoxLines.push(`${inputBorderColor}╰${"─".repeat(Math.max(2, cols - 2))}╯${ANSI.reset}`);
+		inputBoxLines.push(rule);
 
-		// 6. Footer bar (1 line)
-		const footerLine = this.buildFooterLine(state, cols);
+		// 6. Official Pi-style 2-line minimal footer
+		const footerLines = this.buildFooterLines(state, cols);
 
 		// 7. Transcript viewport height calculation
-		const fixedHeight = 1 + widgetLines.length + queueLines.length + noticeLines.length + inputBoxLines.length + 1;
+		const fixedHeight =
+			1 + widgetLines.length + queueLines.length + noticeLines.length + inputBoxLines.length + footerLines.length;
 		const viewportHeight = Math.max(3, rows - fixedHeight);
 		this.lastViewportHeight = viewportHeight;
 
@@ -263,14 +256,13 @@ export class TuiRenderer {
 		const startIdx = Math.max(0, endIdx - viewportHeight);
 		const visibleTranscript = transcriptLines.slice(startIdx, endIdx);
 
-		// Pad top or bottom neatly so transcript fills viewport
 		const viewportLines: string[] = [];
 		for (let i = 0; i < viewportHeight; i++) {
 			viewportLines.push(visibleTranscript[i] ?? "");
 		}
 		if (clampedScroll > 0 && viewportLines.length > 0) {
-			const banner = ` ${ANSI.bgBlue}${ANSI.fgBrightWhite} ↓ ${clampedScroll} more lines below (PgDn / End to return) ${ANSI.reset}`;
-			viewportLines[viewportLines.length - 1] = banner;
+			viewportLines[viewportLines.length - 1] =
+				` ${ANSI.fgSoftCyan}↓ ${clampedScroll} more lines below (PgDn / End to return)${ANSI.reset}`;
 		}
 
 		// 9. Assemble full frame buffer
@@ -281,11 +273,12 @@ export class TuiRenderer {
 			...queueLines,
 			...noticeLines,
 			...inputBoxLines,
-			footerLine,
+			...footerLines,
 		];
 
 		// 10. Overlay modal dialog if active
-		let cursorRow1Based = 1 + viewportHeight + widgetLines.length + queueLines.length + noticeLines.length + 2 + (layout.cursorRow - inputScrollTop);
+		let cursorRow1Based =
+			1 + viewportHeight + widgetLines.length + queueLines.length + noticeLines.length + 2 + (layout.cursorRow - inputScrollTop);
 		let cursorCol1Based = 3 + layout.cursorCol;
 		let showCursor = true;
 
@@ -300,7 +293,7 @@ export class TuiRenderer {
 			}
 		}
 
-		// 11. Emit frame atomically using DEC synchronized output (?2026)
+		// 11. Atomic synchronized render (?2026)
 		const chunks: string[] = ["\x1b[?2026h\x1b[?25l\x1b[H"];
 		for (let r = 0; r < rows; r++) {
 			const line = frameLines[r] ?? "";
@@ -316,71 +309,71 @@ export class TuiRenderer {
 	}
 
 	private buildHeaderLine(state: RenderState, cols: number): string {
-		const modeBadge =
+		const statusDot = !state.connected
+			? `${ANSI.fgRed}●${ANSI.reset}`
+			: state.sessionState?.isStreaming
+				? `${ANSI.fgSoftYellow}${SPINNER[state.spinnerFrame % SPINNER.length]}${ANSI.reset}`
+				: `${ANSI.fgSoftGreen}●${ANSI.reset}`;
+
+		const modeTag =
 			state.transport.mode === "local"
-				? `${ANSI.bgGreen}${ANSI.fgBlack}${ANSI.bold} LOCAL ${ANSI.reset}`
+				? `${ANSI.fgSoftGreen}[LOCAL]${ANSI.reset}`
 				: state.transport.mode === "ssh-persist"
-					? `${ANSI.bgMagenta}${ANSI.fgBrightWhite}${ANSI.bold} SSH·PERSIST ${ANSI.reset}`
-					: `${ANSI.bgCyan}${ANSI.fgBlack}${ANSI.bold} SSH ${ANSI.reset}`;
+					? `${ANSI.fgSoftPurple}[SSH · persist:${state.transport.persistSession ?? "default"}]${ANSI.reset}`
+					: `${ANSI.fgSoftCyan}[SSH]${ANSI.reset}`;
 
 		const targetLabel =
 			state.transport.mode === "local"
 				? state.transport.cwd ?? "."
-				: `${state.transport.host ?? ""}${state.transport.cwd ? `:${state.transport.cwd}` : ""}${
-						state.transport.persistSession ? ` [${state.transport.persistSession}]` : ""
-					}`;
+				: `${state.transport.host ?? ""}${state.transport.cwd ? `:${state.transport.cwd}` : ""}`;
 
-		const model = state.sessionState?.model
-			? `${state.sessionState.model.provider}/${state.sessionState.model.id}`
-			: "connecting...";
-		const thinking = state.sessionState?.thinkingLevel ? `think:${state.sessionState.thinkingLevel}` : "";
-		const ctxPct =
-			state.sessionStats?.contextUsage?.percent !== null && state.sessionStats?.contextUsage?.percent !== undefined
-				? `ctx:${Math.round(state.sessionStats.contextUsage.percent)}%`
-				: "";
-
-		const spin = state.sessionState?.isStreaming
-			? `${ANSI.fgBrightYellow}${SPINNER[state.spinnerFrame % SPINNER.length]} RUN${ANSI.reset}`
-			: state.connected
-				? `${ANSI.fgBrightGreen}● IDLE${ANSI.reset}`
-				: `${ANSI.fgBrightRed}● DISCONNECTED${ANSI.reset}`;
-
-		const left = `${modeBadge} ${ANSI.bold}${ANSI.fgBrightWhite}${targetLabel}${ANSI.reset}`;
-		const rightParts = [model, thinking, ctxPct, spin].filter(Boolean);
-		const right = rightParts.join(` ${ANSI.fgGray}│${ANSI.reset} `);
+		const left = ` ${statusDot} ${modeTag} ${ANSI.fgWhite}${targetLabel}${ANSI.reset}`;
+		const rightHint = state.embedded
+			? `${ANSI.fgGray}/resume sessions · /model · /local return${ANSI.reset} `
+			: `${ANSI.fgGray}/resume sessions · /model · /ssh switch${ANSI.reset} `;
 
 		const leftW = displayWidth(left);
-		const rightW = displayWidth(right);
+		const rightW = displayWidth(rightHint);
 		if (leftW + rightW + 2 <= cols) {
-			const gap = " ".repeat(cols - leftW - rightW);
-			return `${ANSI.bgHeader}${left}${gap}${right}${ANSI.reset}`;
+			return `${ANSI.bgHeader}${left}${" ".repeat(cols - leftW - rightW)}${rightHint}${ANSI.reset}`;
 		}
-		return `${ANSI.bgHeader}${truncateToWidth(`${left}  ${right}`, cols)}${ANSI.reset}`;
+		return `${ANSI.bgHeader}${truncateToWidth(left, cols)}${ANSI.reset}`;
 	}
 
-	private buildFooterLine(state: RenderState, cols: number): string {
+	private buildFooterLines(state: RenderState, cols: number): string[] {
+		// Line 1: workspace path + session name (mirrors official Pi's ~/PiProject line)
+		const location =
+			state.transport.mode === "local"
+				? state.transport.cwd ?? "."
+				: `ssh://${state.transport.host ?? ""}${state.transport.cwd ? `/${state.transport.cwd.replace(/^\/+/, "")}` : ""}`;
+		const sessName = state.sessionState?.sessionName
+			? ` · ${state.sessionState.sessionName}`
+			: state.sessionState?.sessionId
+				? ` · #${state.sessionState.sessionId.slice(0, 8)}`
+				: "";
+
 		const extParts: string[] = [];
 		for (const [k, v] of state.extensionStatuses) {
 			extParts.push(`${k}:${v}`);
 		}
-		const defaultHints = state.embedded
-			? "/: commands · Ctrl+P: model · Shift+Tab: thinking · /local: back to local Pi · Ctrl+C: abort/exit"
-			: "/: commands · Ctrl+P: model · Shift+Tab: thinking · /ssh: switch host · Ctrl+C: abort/exit";
-		const left = extParts.length > 0
-			? `${ANSI.fgCyan}${extParts.join(" · ")}${ANSI.reset}`
-			: `${ANSI.fgGray}${defaultHints}${ANSI.reset}`;
-		const sessionTag = state.sessionState?.sessionName
-			? `session:${state.sessionState.sessionName}`
-			: state.sessionState?.sessionId
-				? `sid:${state.sessionState.sessionId.slice(0, 8)}`
-				: "";
-		const right = `${ANSI.fgGray}${sessionTag}${ANSI.reset}`;
-		const leftW = displayWidth(left);
-		const rightW = displayWidth(right);
-		if (leftW + rightW + 2 <= cols) {
-			return `${left}${" ".repeat(cols - leftW - rightW)}${right}`;
-		}
-		return truncateToWidth(left, cols);
+		const line1Left = `${ANSI.fgGray}${location}${sessName}${ANSI.reset}`;
+		const line1Right = extParts.length > 0 ? `${ANSI.fgSoftCyan}${extParts.join(" · ")}${ANSI.reset}` : "";
+		const line1 = alignLeftRight(line1Left, line1Right, cols);
+
+		// Line 2: $cost  ctx% on left, model • thinking on right (matches official Pi footer!)
+		const costStr = `$${(state.sessionStats?.cost ?? 0).toFixed(3)}`;
+		const ctxUsage = state.sessionStats?.contextUsage;
+		const ctxStr = ctxUsage
+			? `${ctxUsage.percent !== null ? `${ctxUsage.percent.toFixed(1)}%` : "?"}/${formatCompactTokens(ctxUsage.contextWindow)}`
+			: "";
+		const line2Left = `${ANSI.fgGray}${[costStr, ctxStr].filter(Boolean).join("  ")}${ANSI.reset}`;
+
+		const modelId = state.sessionState?.model?.id ?? (state.connected ? "no model" : "disconnected");
+		const thinkLevel = state.sessionState?.thinkingLevel ?? "off";
+		const line2Right = `${ANSI.fgGray}${modelId} • ${thinkLevel}${ANSI.reset}`;
+		const line2 = alignLeftRight(line2Left, line2Right, cols);
+
+		return [line1, line2];
 	}
 
 	private buildTranscriptLines(state: RenderState, cols: number): string[] {
@@ -388,11 +381,21 @@ export class TuiRenderer {
 		const contentW = Math.max(20, cols - 4);
 
 		if (state.items.length === 0) {
+			const host = state.transport.host ?? "local";
+			const cwd = state.transport.cwd ?? ".";
 			lines.push("");
-			lines.push(`  ${ANSI.bold}${ANSI.fgBrightCyan}pi-ssh-rpc${ANSI.reset} ${ANSI.fgGray}— Local Zero-Latency Shell for Pi Coding Agent (RPC Mode)${ANSI.reset}`);
-			lines.push(`  ${ANSI.fgGray}Target: ${state.transport.label}${ANSI.reset}`);
-			lines.push(`  ${ANSI.fgGray}All LLM requests, auth, sessions, extensions, and tools execute on the Pi host.${ANSI.reset}`);
-			lines.push(`  ${ANSI.fgGray}Type a prompt or /help to see commands. Prefix !cmd to run bash directly on the Pi host.${ANSI.reset}`);
+			lines.push(
+				` ${ANSI.fgSoftCyan}SSH Remote Session${ANSI.reset} ${ANSI.fgGray}· ${host}:${cwd}${ANSI.reset}`,
+			);
+			lines.push(
+				` ${ANSI.fgGray}escape interrupt · ctrl+p model · shift+tab thinking · / commands · ! bash${ANSI.reset}`,
+			);
+			lines.push(
+				` ${ANSI.fgGray}Server-hosted: LLM requests, auth, sessions, skills & tools run on ${host}.${ANSI.reset}`,
+			);
+			lines.push(
+				` ${ANSI.fgGray}Use /resume to switch remote sessions, /ssh to switch hosts, /local to return.${ANSI.reset}`,
+			);
 			lines.push("");
 			return lines;
 		}
@@ -400,63 +403,66 @@ export class TuiRenderer {
 		for (const item of state.items) {
 			if (item.kind === "user") {
 				lines.push("");
-				lines.push(` ${ANSI.bold}${ANSI.fgBrightGreen}❯ You${ANSI.reset}`);
-				for (const raw of item.text.split("\n")) {
-					for (const wrapped of wrapAnsiLine(raw, contentW)) {
-						lines.push(`   ${ANSI.fgBrightWhite}${wrapped}${ANSI.reset}`);
+				const rawLines = item.text.split("\n");
+				for (let li = 0; li < rawLines.length; li++) {
+					const wrapped = wrapAnsiLine(rawLines[li] ?? "", contentW);
+					for (let wi = 0; wi < wrapped.length; wi++) {
+						const prefix = li === 0 && wi === 0 ? `${ANSI.fgSoftGreen}›${ANSI.reset} ` : "  ";
+						lines.push(` ${prefix}${ANSI.fgBrightWhite}${wrapped[wi]}${ANSI.reset}`);
 					}
 				}
 			} else if (item.kind === "assistant") {
 				lines.push("");
-				const spin = item.streaming ? ` ${ANSI.fgBrightYellow}${SPINNER[state.spinnerFrame % SPINNER.length]}${ANSI.reset}` : "";
-				lines.push(` ${ANSI.bold}${ANSI.fgBrightCyan}◆ Pi${ANSI.reset}${spin}`);
 				if (item.thinking && state.showThinking) {
 					const thinkLines = item.thinking.trim().split("\n");
-					const preview = thinkLines.slice(-12);
-					lines.push(`   ${ANSI.dim}${ANSI.italic}${ANSI.fgGray}💭 thinking (${thinkLines.length} lines):${ANSI.reset}`);
+					const preview = thinkLines.slice(-10);
+					lines.push(` ${ANSI.dim}${ANSI.italic}${ANSI.fgGray}thinking (${thinkLines.length} lines)${ANSI.reset}`);
 					for (const tl of preview) {
 						for (const w of wrapAnsiLine(tl, contentW - 2)) {
-							lines.push(`   ${ANSI.dim}${ANSI.italic}${ANSI.fgGray}│ ${w}${ANSI.reset}`);
+							lines.push(` ${ANSI.dim}${ANSI.italic}${ANSI.fgGray}│ ${w}${ANSI.reset}`);
 						}
 					}
 				}
 				if (item.text) {
 					for (const ml of renderMarkdownLines(item.text, contentW)) {
-						lines.push(`   ${ml}`);
+						lines.push(` ${ml}`);
 					}
+				}
+				if (item.streaming) {
+					lines.push(` ${ANSI.fgGray}${SPINNER[state.spinnerFrame % SPINNER.length]}${ANSI.reset}`);
 				}
 				if (item.error) {
 					for (const w of wrapAnsiLine(`Error: ${item.error}`, contentW)) {
-						lines.push(`   ${ANSI.fgBrightRed}${w}${ANSI.reset}`);
+						lines.push(` ${ANSI.fgRed}${w}${ANSI.reset}`);
 					}
 				}
 			} else if (item.kind === "tool") {
 				const icon =
 					item.status === "running"
-						? `${ANSI.fgYellow}${SPINNER[state.spinnerFrame % SPINNER.length]}${ANSI.reset}`
+						? `${ANSI.fgSoftYellow}${SPINNER[state.spinnerFrame % SPINNER.length]}${ANSI.reset}`
 						: item.status === "error"
-							? `${ANSI.fgBrightRed}✗${ANSI.reset}`
-							: `${ANSI.fgBrightGreen}✓${ANSI.reset}`;
+							? `${ANSI.fgRed}✗${ANSI.reset}`
+							: `${ANSI.fgSoftGreen}✓${ANSI.reset}`;
 				const dur = item.durationMs !== undefined ? ` ${ANSI.fgGray}(${item.durationMs}ms)${ANSI.reset}` : "";
-				const header = `   ${icon} ${ANSI.bold}${ANSI.fgYellow}${item.toolName}${ANSI.reset} ${ANSI.fgGray}${truncateToWidth(item.argsSummary, Math.max(10, contentW - item.toolName.length - 16))}${ANSI.reset}${dur}`;
+				const header = ` ${icon} ${ANSI.fgSoftYellow}${item.toolName}${ANSI.reset} ${ANSI.fgGray}${truncateToWidth(item.argsSummary, Math.max(10, contentW - item.toolName.length - 14))}${ANSI.reset}${dur}`;
 				lines.push(header);
 				if (item.output.trim()) {
 					const outLines = item.output.replace(/\r\n/g, "\n").split("\n");
 					const maxPreview = item.status === "error" ? 12 : 6;
 					const shown = outLines.slice(0, maxPreview);
 					for (const ol of shown) {
-						lines.push(`     ${ANSI.fgGray}│ ${truncateToWidth(ol, Math.max(10, contentW - 4))}${ANSI.reset}`);
+						lines.push(`   ${ANSI.fgGray}│ ${truncateToWidth(ol, Math.max(10, contentW - 4))}${ANSI.reset}`);
 					}
 					if (outLines.length > maxPreview) {
-						lines.push(`     ${ANSI.fgGray}│ … (${outLines.length - maxPreview} more lines)${ANSI.reset}`);
+						lines.push(`   ${ANSI.fgGray}│ … (${outLines.length - maxPreview} more lines)${ANSI.reset}`);
 					}
 				}
 			} else if (item.kind === "system") {
 				const color =
-					item.level === "error" ? ANSI.fgBrightRed : item.level === "warn" ? ANSI.fgBrightYellow : ANSI.fgGray;
+					item.level === "error" ? ANSI.fgRed : item.level === "warn" ? ANSI.fgSoftYellow : ANSI.fgGray;
 				for (const raw of item.text.split("\n")) {
 					for (const w of wrapAnsiLine(raw, contentW)) {
-						lines.push(`   ${color}${w}${ANSI.reset}`);
+						lines.push(` ${color}${w}${ANSI.reset}`);
 					}
 				}
 			}
@@ -472,41 +478,39 @@ export class TuiRenderer {
 		rows: number,
 		frameLines: string[],
 	): { cursor?: { row: number; col: number } } {
-		const boxW = Math.min(cols - 4, Math.max(44, Math.floor(cols * 0.7)));
+		const boxW = Math.min(cols - 4, Math.max(48, Math.floor(cols * 0.76)));
 		const innerW = boxW - 4;
 		const boxLines: string[] = [];
 		let cursorInBox: { rowOffset: number; colOffset: number } | undefined;
 
 		const titleStr = ` ${modal.title} `;
-		const topFill = Math.max(1, boxW - 4 - displayWidth(titleStr));
+		const topFill = Math.max(1, boxW - 3 - displayWidth(titleStr));
 		boxLines.push(
-			`${ANSI.bgModal}${ANSI.fgBrightCyan}╭─${ANSI.bold}${titleStr}${ANSI.reset}${ANSI.bgModal}${ANSI.fgBrightCyan}${"─".repeat(topFill)}╮${ANSI.reset}`,
+			`${ANSI.bgModal}${ANSI.fgMutedBlue}╭─${ANSI.fgSoftPurple}${titleStr}${ANSI.fgMutedBlue}${"─".repeat(topFill)}╮${ANSI.reset}`,
 		);
 
 		if (modal.kind === "select") {
 			const query = (modal.filterQuery ?? "").trim().toLowerCase();
-			const filtered = query
-				? modal.options.filter((opt) => opt.toLowerCase().includes(query))
-				: modal.options;
+			const filtered = query ? modal.options.filter((opt) => opt.toLowerCase().includes(query)) : modal.options;
 			const safeIdx = filtered.length > 0 ? Math.max(0, Math.min(modal.selectedIndex, filtered.length - 1)) : 0;
 
 			if (modal.searchable) {
 				const qDisplay = modal.filterQuery ? modal.filterQuery : `${ANSI.fgGray}type to filter...${ANSI.reset}`;
 				const countTag = `${ANSI.fgGray}(${filtered.length}/${modal.options.length})${ANSI.reset}`;
 				const rowOffset = boxLines.length;
-				const searchLine = `🔍 ${qDisplay}  ${countTag}`;
+				const searchLine = `> ${qDisplay}  ${countTag}`;
 				boxLines.push(
-					`${ANSI.bgModal}${ANSI.fgBrightCyan}│${ANSI.fgBrightWhite} ${padRightToWidth(truncateToWidth(searchLine, innerW), innerW)} ${ANSI.fgBrightCyan}│${ANSI.reset}`,
+					`${ANSI.bgModal}${ANSI.fgMutedBlue}│${ANSI.fgWhite} ${padRightToWidth(truncateToWidth(searchLine, innerW), innerW)} ${ANSI.fgMutedBlue}│${ANSI.reset}`,
 				);
 				cursorInBox = {
 					rowOffset,
-					colOffset: 5 + Math.min(Math.max(0, innerW - 10), displayWidth(modal.filterQuery ?? "")),
+					colOffset: 4 + Math.min(Math.max(0, innerW - 10), displayWidth(modal.filterQuery ?? "")),
 				};
 			}
 
 			if (filtered.length === 0) {
 				boxLines.push(
-					`${ANSI.bgModal}${ANSI.fgBrightCyan}│${ANSI.fgGray} ${padRightToWidth("  (no matching items)", innerW)} ${ANSI.fgBrightCyan}│${ANSI.reset}`,
+					`${ANSI.bgModal}${ANSI.fgMutedBlue}│${ANSI.fgGray} ${padRightToWidth("  (no matching items)", innerW)} ${ANSI.fgMutedBlue}│${ANSI.reset}`,
 				);
 			} else {
 				const maxItems = Math.min(filtered.length, Math.max(4, rows - 12));
@@ -516,49 +520,49 @@ export class TuiRenderer {
 					const absIdx = start + i;
 					const selected = absIdx === safeIdx;
 					const label = truncateToWidth(slice[i] ?? "", innerW - 2);
-					const rowStyle = selected ? `${ANSI.bgSelected}${ANSI.fgBrightWhite}${ANSI.bold}` : `${ANSI.bgModal}${ANSI.fgWhite}`;
-					const prefix = selected ? "▸ " : "  ";
+					const rowStyle = selected ? `${ANSI.bgModal}${ANSI.fgSoftPurple}` : `${ANSI.bgModal}${ANSI.fgWhite}`;
+					const prefix = selected ? "→ " : "  ";
 					boxLines.push(
-						`${ANSI.bgModal}${ANSI.fgBrightCyan}│${ANSI.reset}${rowStyle} ${padRightToWidth(prefix + label, innerW)} ${ANSI.reset}${ANSI.bgModal}${ANSI.fgBrightCyan}│${ANSI.reset}`,
+						`${ANSI.bgModal}${ANSI.fgMutedBlue}│${ANSI.reset}${rowStyle} ${padRightToWidth(prefix + label, innerW)} ${ANSI.reset}${ANSI.bgModal}${ANSI.fgMutedBlue}│${ANSI.reset}`,
 					);
 				}
 			}
 			const hint = modal.searchable
-				? "Type to filter · ↑/↓ select · Enter confirm · Esc cancel"
-				: "↑/↓ select · Enter confirm · Esc cancel";
+				? "type to filter · ↑↓ navigate · enter select · esc cancel"
+				: "↑↓ navigate · enter select · esc cancel";
 			boxLines.push(
-				`${ANSI.bgModal}${ANSI.fgBrightCyan}│${ANSI.fgGray} ${padRightToWidth(hint, innerW)} ${ANSI.fgBrightCyan}│${ANSI.reset}`,
+				`${ANSI.bgModal}${ANSI.fgMutedBlue}│${ANSI.fgGray} ${padRightToWidth(hint, innerW)} ${ANSI.fgMutedBlue}│${ANSI.reset}`,
 			);
 		} else if (modal.kind === "confirm") {
 			for (const ml of wrapAnsiLine(modal.message, innerW).slice(0, 6)) {
 				boxLines.push(
-					`${ANSI.bgModal}${ANSI.fgBrightCyan}│${ANSI.fgWhite} ${padRightToWidth(ml, innerW)} ${ANSI.fgBrightCyan}│${ANSI.reset}`,
+					`${ANSI.bgModal}${ANSI.fgMutedBlue}│${ANSI.fgWhite} ${padRightToWidth(ml, innerW)} ${ANSI.fgMutedBlue}│${ANSI.reset}`,
 				);
 			}
 			const yesBtn = modal.selectedYes
-				? `${ANSI.bgGreen}${ANSI.fgBlack}${ANSI.bold} [ Yes ] ${ANSI.reset}`
-				: `${ANSI.fgGray} [ Yes ] ${ANSI.reset}`;
+				? `${ANSI.fgSoftPurple}[ Yes ]${ANSI.reset}`
+				: `${ANSI.fgGray}  Yes  ${ANSI.reset}`;
 			const noBtn = !modal.selectedYes
-				? `${ANSI.bgBlue}${ANSI.fgBrightWhite}${ANSI.bold} [ No ] ${ANSI.reset}`
-				: `${ANSI.fgGray} [ No ] ${ANSI.reset}`;
-			const btnRow = `${yesBtn}   ${noBtn}   ${ANSI.fgGray}(←/→ or y/n, Enter)${ANSI.reset}`;
+				? `${ANSI.fgSoftPurple}[ No ]${ANSI.reset}`
+				: `${ANSI.fgGray}  No  ${ANSI.reset}`;
+			const btnRow = `${yesBtn}   ${noBtn}   ${ANSI.fgGray}(←/→ or y/n, enter)${ANSI.reset}`;
 			boxLines.push(
-				`${ANSI.bgModal}${ANSI.fgBrightCyan}│${ANSI.bgModal} ${padRightToWidth(btnRow, innerW)} ${ANSI.fgBrightCyan}│${ANSI.reset}`,
+				`${ANSI.bgModal}${ANSI.fgMutedBlue}│${ANSI.bgModal} ${padRightToWidth(btnRow, innerW)} ${ANSI.fgMutedBlue}│${ANSI.reset}`,
 			);
 		} else if (modal.kind === "input") {
 			const val = modal.value;
 			const displayVal = val.length > 0 ? val : `${ANSI.fgGray}${modal.placeholder ?? ""}${ANSI.reset}`;
 			const rowOffset = boxLines.length;
 			boxLines.push(
-				`${ANSI.bgModal}${ANSI.fgBrightCyan}│${ANSI.fgBrightWhite} ${padRightToWidth(truncateToWidth(displayVal, innerW), innerW)} ${ANSI.fgBrightCyan}│${ANSI.reset}`,
+				`${ANSI.bgModal}${ANSI.fgMutedBlue}│${ANSI.fgWhite} > ${padRightToWidth(truncateToWidth(displayVal, innerW - 2), innerW - 2)} ${ANSI.fgMutedBlue}│${ANSI.reset}`,
 			);
-			cursorInBox = { rowOffset, colOffset: 2 + Math.min(innerW - 1, displayWidth(val)) };
+			cursorInBox = { rowOffset, colOffset: 4 + Math.min(innerW - 3, displayWidth(val)) };
 			boxLines.push(
-				`${ANSI.bgModal}${ANSI.fgBrightCyan}│${ANSI.fgGray} ${padRightToWidth("Enter submit · Esc cancel", innerW)} ${ANSI.fgBrightCyan}│${ANSI.reset}`,
+				`${ANSI.bgModal}${ANSI.fgMutedBlue}│${ANSI.fgGray} ${padRightToWidth("enter submit · esc cancel", innerW)} ${ANSI.fgMutedBlue}│${ANSI.reset}`,
 			);
 		}
 
-		boxLines.push(`${ANSI.bgModal}${ANSI.fgBrightCyan}╰${"─".repeat(boxW - 2)}╯${ANSI.reset}`);
+		boxLines.push(`${ANSI.bgModal}${ANSI.fgMutedBlue}╰${"─".repeat(boxW - 2)}╯${ANSI.reset}`);
 
 		const startRow = Math.max(1, Math.floor((rows - boxLines.length) / 2));
 		const leftPad = " ".repeat(Math.max(0, Math.floor((cols - boxW) / 2)));
@@ -576,4 +580,20 @@ export class TuiRenderer {
 		}
 		return {};
 	}
+}
+
+function alignLeftRight(left: string, right: string, cols: number): string {
+	const lw = displayWidth(left);
+	const rw = displayWidth(right);
+	if (!right) return truncateToWidth(left, cols);
+	if (lw + rw + 2 <= cols) {
+		return `${left}${" ".repeat(cols - lw - rw)}${right}`;
+	}
+	return truncateToWidth(`${left}  ${right}`, cols);
+}
+
+function formatCompactTokens(n: number): string {
+	if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+	if (n >= 1_000) return `${Math.round(n / 1_000)}k`;
+	return String(n);
 }

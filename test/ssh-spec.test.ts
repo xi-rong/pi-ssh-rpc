@@ -4,8 +4,17 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { discoverSshConfigHosts, resolveHostProfile, upsertSavedHost } from "../src/config/hosts.ts";
+import {
+	discoverSshConfigHosts,
+	getDefaultHost,
+	getLastUsedHost,
+	recordRecentWorkspace,
+	resolveHostProfile,
+	setDefaultHost,
+	upsertSavedHost,
+} from "../src/config/hosts.ts";
 import { buildDirectRemotePiScript, wrapForRemoteShell } from "../src/transport/ssh-env.ts";
+import { listRemoteDirectories, listRemotePiSessions } from "../src/transport/ssh-remote-ops.ts";
 import { parseSshTarget, remotePathShellExpr, shellQuote } from "../src/transport/ssh-spec.ts";
 
 test("parseSshTarget parses aliases, user@host:path, ssh:// URLs, and IPv6 targets", () => {
@@ -106,6 +115,75 @@ test("discoverSshConfigHosts & saved host profiles resolve aliases cleanly", () 
 
 		const overridden = resolveHostProfile("mygpu:/data/other", hostsFile);
 		assert.equal(overridden.target, "lab:/data/other");
+
+		// MRU workspace recording & default host selection
+		const rec = recordRecentWorkspace("devbox:~/projects/alpha", undefined, hostsFile);
+		assert.equal(rec.target, "devbox:~/projects/alpha");
+		assert.equal(getLastUsedHost(hostsFile)?.target, "devbox:~/projects/alpha");
+
+		setDefaultHost("devbox:~/projects/alpha", hostsFile);
+		assert.equal(getDefaultHost(hostsFile)?.target, "devbox:~/projects/alpha");
+		setDefaultHost(null, hostsFile);
+		assert.equal(getDefaultHost(hostsFile), undefined);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("listRemoteDirectories and listRemotePiSessions work over SSH shim", async () => {
+	const { chmodSync, mkdirSync } = await import("node:fs");
+	const dir = mkdtempSync(join(tmpdir(), "pi-ssh-rpc-ops-test-"));
+	const fakeHome = join(dir, "home");
+	const projDir = join(fakeHome, "projects");
+	const subA = join(projDir, "repo-a");
+	const subB = join(projDir, "repo-b");
+	const sessionsDir = join(fakeHome, ".pi", "agent", "sessions", "proj");
+	const fakeSsh = join(dir, "fake-ssh.sh");
+
+	try {
+		mkdirSync(subA, { recursive: true });
+		mkdirSync(subB, { recursive: true });
+		mkdirSync(sessionsDir, { recursive: true });
+		writeFileSync(
+			join(sessionsDir, "sess1.jsonl"),
+			[
+				JSON.stringify({ type: "session", version: 3, id: "sess-abc-123", cwd: projDir }),
+				JSON.stringify({ type: "session_info", name: "Fix auth bug" }),
+				JSON.stringify({ type: "message", message: { role: "user", content: "Inspect auth flow" } }),
+				JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "Done" }] } }),
+			].join("\n") + "\n",
+		);
+		writeFileSync(
+			fakeSsh,
+			[
+				"#!/bin/sh",
+				'while [ "$#" -gt 0 ]; do',
+				'  if [ "$1" = "--" ]; then shift; break; fi',
+				"  shift",
+				"done",
+				'HOST="$1"; shift',
+				'CMD="$1"',
+				`HOME=${JSON.stringify(fakeHome)} exec /bin/sh -c "$CMD"`,
+			].join("\n"),
+		);
+		chmodSync(fakeSsh, 0o755);
+
+		const listing = await listRemoteDirectories({ host: "devbox" }, "~/projects", {
+			sshBin: fakeSsh,
+			controlMaster: false,
+		});
+		assert.equal(listing.displayCwd, "~/projects");
+		assert.deepEqual(listing.dirs.sort(), ["repo-a", "repo-b"]);
+
+		const sessions = await listRemotePiSessions({ host: "devbox" }, {
+			filterCwd: "~/projects",
+			sshBin: fakeSsh,
+			controlMaster: false,
+		});
+		assert.equal(sessions.length, 1);
+		assert.equal(sessions[0]?.id, "sess-abc-123");
+		assert.equal(sessions[0]?.name, "Fix auth bug");
+		assert.equal(sessions[0]?.messageCount, 2);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

@@ -5,11 +5,13 @@ import { parseSshTarget } from "../transport/ssh-spec.ts";
 
 export interface SavedHostProfile {
 	name: string;
-	target: string; // e.g. "devbox:/home/user/proj" or "alice@192.0.2.10:~/projects"
+	target: string; // e.g. "devbox:~/projects/myapp" or "alice@192.0.2.10:~/projects"
 	piBin?: string;
 	persist?: boolean;
 	persistSession?: string;
 	sshOptions?: string[];
+	lastUsedAt?: string;
+	isDefault?: boolean;
 }
 
 export interface DiscoveredSshHost {
@@ -29,10 +31,18 @@ export function loadSavedHosts(filePath = defaultHostsFilePath()): SavedHostProf
 		const raw = readFileSync(filePath, "utf8");
 		const parsed = JSON.parse(raw);
 		if (!Array.isArray(parsed)) return [];
-		return parsed.filter(
-			(item): item is SavedHostProfile =>
-				Boolean(item && typeof item === "object" && typeof item.name === "string" && typeof item.target === "string"),
-		);
+		return parsed
+			.filter(
+				(item): item is SavedHostProfile =>
+					Boolean(item && typeof item === "object" && typeof item.name === "string" && typeof item.target === "string"),
+			)
+			.sort((a, b) => {
+				if (a.isDefault && !b.isDefault) return -1;
+				if (!a.isDefault && b.isDefault) return 1;
+				const ta = a.lastUsedAt ? Date.parse(a.lastUsedAt) : 0;
+				const tb = b.lastUsedAt ? Date.parse(b.lastUsedAt) : 0;
+				return tb - ta;
+			});
 	} catch {
 		return [];
 	}
@@ -44,17 +54,93 @@ export function saveHosts(profiles: SavedHostProfile[], filePath = defaultHostsF
 }
 
 export function upsertSavedHost(profile: SavedHostProfile, filePath = defaultHostsFilePath()): SavedHostProfile[] {
-	// Validate target syntax before saving.
 	parseSshTarget(profile.target);
 	const current = loadSavedHosts(filePath);
 	const idx = current.findIndex((p) => p.name === profile.name);
+	const merged: SavedHostProfile = {
+		...profile,
+		lastUsedAt: profile.lastUsedAt ?? new Date().toISOString(),
+	};
 	if (idx >= 0) {
-		current[idx] = profile;
+		current[idx] = { ...current[idx], ...merged };
 	} else {
-		current.push(profile);
+		current.push(merged);
 	}
 	saveHosts(current, filePath);
 	return current;
+}
+
+/**
+ * Records a successfully opened remote workspace (host + path) in MRU order so users
+ * never need to retype the remote host or directory next time.
+ */
+export function recordRecentWorkspace(
+	rawTarget: string,
+	options?: { persist?: boolean; persistSession?: string },
+	filePath = defaultHostsFilePath(),
+): SavedHostProfile {
+	const parsed = parseSshTarget(rawTarget);
+	const normalized = parsed.remotePath ? `${parsed.host}:${parsed.remotePath}` : parsed.host;
+	const current = loadSavedHosts(filePath);
+
+	const existing = current.find((p) => p.target === normalized);
+	const now = new Date().toISOString();
+	if (existing) {
+		existing.lastUsedAt = now;
+		if (options?.persist !== undefined) existing.persist = options.persist;
+		if (options?.persistSession !== undefined) existing.persistSession = options.persistSession;
+		saveHosts(current, filePath);
+		return existing;
+	}
+
+	const hostShort = parsed.host.replace(/^.*@/, "");
+	const folderShort = parsed.remotePath
+		? parsed.remotePath.replace(/\/+$/, "").split("/").filter(Boolean).pop() ?? "home"
+		: "home";
+	let name = folderShort === "home" || folderShort === "~" ? hostShort : `${hostShort}:${folderShort}`;
+	if (current.some((p) => p.name === name)) {
+		name = normalized;
+	}
+
+	const created: SavedHostProfile = {
+		name,
+		target: normalized,
+		...(options?.persist ? { persist: true, persistSession: options.persistSession } : {}),
+		lastUsedAt: now,
+	};
+	current.unshift(created);
+	saveHosts(current.slice(0, 30), filePath);
+	return created;
+}
+
+export function setDefaultHost(nameOrTarget: string | null, filePath = defaultHostsFilePath()): SavedHostProfile | null {
+	const current = loadSavedHosts(filePath);
+	for (const p of current) p.isDefault = false;
+	if (!nameOrTarget) {
+		saveHosts(current, filePath);
+		return null;
+	}
+	let targetProfile = current.find((p) => p.name === nameOrTarget || p.target === nameOrTarget);
+	if (!targetProfile) {
+		targetProfile = recordRecentWorkspace(nameOrTarget, undefined, filePath);
+		const reloaded = loadSavedHosts(filePath);
+		for (const p of reloaded) p.isDefault = p.name === targetProfile.name;
+		saveHosts(reloaded, filePath);
+		return reloaded.find((p) => p.isDefault) ?? targetProfile;
+	}
+	targetProfile.isDefault = true;
+	targetProfile.lastUsedAt = new Date().toISOString();
+	saveHosts(current, filePath);
+	return targetProfile;
+}
+
+export function getDefaultHost(filePath = defaultHostsFilePath()): SavedHostProfile | undefined {
+	return loadSavedHosts(filePath).find((p) => p.isDefault);
+}
+
+export function getLastUsedHost(filePath = defaultHostsFilePath()): SavedHostProfile | undefined {
+	const all = loadSavedHosts(filePath);
+	return all[0];
 }
 
 export function removeSavedHost(name: string, filePath = defaultHostsFilePath()): boolean {
@@ -89,7 +175,9 @@ export function resolveHostProfile(
 		const matched = saved.find((p) => p.name === alias);
 		if (matched) {
 			const baseSpec = parseSshTarget(matched.target);
-			const portPart = baseSpec.port ? `ssh://${baseSpec.host}:${baseSpec.port}${overridePath.startsWith("/") ? overridePath : `/${overridePath}`}` : `${baseSpec.host}:${overridePath}`;
+			const portPart = baseSpec.port
+				? `ssh://${baseSpec.host}:${baseSpec.port}${overridePath.startsWith("/") ? overridePath : `/${overridePath}`}`
+				: `${baseSpec.host}:${overridePath}`;
 			return { target: portPart, profile: matched };
 		}
 	}

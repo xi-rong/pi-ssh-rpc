@@ -117,13 +117,17 @@ pi
 在原生 `pi` 中执行：
 
 ```text
-/ssh                                        # 打开 Codex 风格 SSH 主机选择器（支持自动发现 ~/.ssh/config 与一键新增保存）
-/ssh devbox:~/projects/myapp                # 一步直连远端服务器指定项目目录
-/ssh devbox:~/projects/myapp --persist work # 开启远端保活会话（断网/休眠不中断任务）
-/ssh add devbox user@host:~/projects --persist  # 保存常用主机别名，以后无需重输
-/ssh remove devbox                          # 删除已保存主机
-/ssh sessions devbox                        # 查看远端存活的持久化 Pi 会话
-/ssh kill devbox work                       # 优雅关闭远端指定持久化会话
+/ssh                                            # 连接默认主机，或打开最近工作区 / SSH 主机选择器（支持远端目录浏览）
+/ssh list                                       # 总是打开主机与最近工作区选择器
+/ssh last                                       # 一键直连最近一次打开的远端工作区
+/ssh default devbox:~/projects/myapp            # 设为默认远端工作区（之后直接敲 /ssh 零弹窗秒连）
+/ssh default clear                              # 清除默认主机
+/ssh devbox:~/projects/myapp                    # 一步直连远端并新建空白会话
+/ssh devbox:~/projects/myapp --persist work     # 开启远端保活会话（断网/休眠不中断任务）
+/ssh add devbox user@host:~/projects --persist  # 保存命名主机配置
+/ssh remove devbox                              # 删除已保存主机
+/ssh sessions devbox                            # 查看远端存活的持久化 Pi 会话
+/ssh kill devbox work                           # 优雅关闭远端指定持久化会话
 ```
 
 也可在启动 `pi` 时直接带参数跳进远端：
@@ -139,6 +143,7 @@ pi --ssh devbox:~/projects/myapp --ssh-persist work
 
 | 快捷键 / 命令 | 说明 |
 |---|---|
+| `/resume` 或 `/sessions` | 自由浏览并搜索切换远端服务器历史会话（或一键新建空白会话） |
 | `Ctrl+P` 或 `/model` | 打开**可搜索**的远端模型选择器（100% 展示远端服务器可用模型） |
 | `Shift+Tab` 或 `/thinking` | 切换/循环远端思考深度（`off` / `low` / `medium` / `high`） |
 | `/skill` 或 `/skills` | 打开**可搜索**的远端 Skill、Prompt 模板与 Extension 命令选择器 |

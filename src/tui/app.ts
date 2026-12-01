@@ -2,8 +2,10 @@ import { appendFileSync } from "node:fs";
 import {
 	discoverSshConfigHosts,
 	loadSavedHosts,
+	recordRecentWorkspace,
 	removeSavedHost,
 	resolveHostProfile,
+	setDefaultHost,
 	upsertSavedHost,
 } from "../config/hosts.ts";
 import { PiRpcClient } from "../protocol/client.ts";
@@ -17,6 +19,13 @@ import type {
 import { LocalTransport } from "../transport/local.ts";
 import { SshTransport } from "../transport/ssh.ts";
 import { SshPersistTransport } from "../transport/ssh-persist.ts";
+import {
+	formatRelativeTime,
+	listLocalPiSessions,
+	listRemoteDirectories,
+	listRemotePiSessions,
+	type PiSessionSummary,
+} from "../transport/ssh-remote-ops.ts";
 import { parseSshTarget, type SshTargetSpec } from "../transport/ssh-spec.ts";
 import type { RpcTransport, TransportExitInfo } from "../transport/types.ts";
 import { LineEditor } from "./editor.ts";
@@ -44,13 +53,15 @@ export interface ConnectionConfig {
 }
 
 const BUILTIN_SLASH_CATALOG: Array<SlashSuggestion & { needsArg?: boolean }> = [
+	{ command: "/resume", description: "Browse & switch historical sessions on this Pi host" },
+	{ command: "/sessions", description: "Alias for /resume (list & switch sessions on Pi host)" },
+	{ command: "/new", description: "Start a fresh blank session on the Pi host" },
 	{ command: "/model", description: "Select active LLM model on the Pi host (Ctrl+P)" },
 	{ command: "/thinking", description: "Select reasoning/thinking level (Shift+Tab to cycle)" },
 	{ command: "/skills", description: "Browse & invoke skills, prompts & extension commands on Pi host" },
 	{ command: "/skill", description: "Alias for /skills (browse remote skills & commands)" },
-	{ command: "/ssh", description: "Switch SSH host or add/manage connections" },
+	{ command: "/ssh", description: "Switch SSH host, browse remote folders, or set default" },
 	{ command: "/local", description: "Return to local Pi session" },
-	{ command: "/new", description: "Start a fresh conversation session on the Pi host" },
 	{ command: "/fork", description: "Fork conversation from an earlier prompt on the Pi host" },
 	{ command: "/compact", description: "Compact conversation context to save tokens" },
 	{ command: "/stats", description: "Show token usage, cost, and context percentage" },
@@ -272,12 +283,33 @@ export class PiTuiApp {
 				this.state.sessionStats = statsRes.value;
 			}
 
-			const reattachNote = transport.metadata.reattached ? " (reattached to live remote session)" : "";
-			const modelStr = state.model ? `${state.model.provider}/${state.model.id}` : "no model selected";
-			this.addSystemMessage(
-				"info",
-				`Connected to ${transport.metadata.label}${reattachNote} · model=${modelStr} · session=${state.sessionId.slice(0, 8)}`,
-			);
+			// Remember this remote workspace in MRU list so users never retype it.
+			if (this.config.sshTarget) {
+				const rawTarget = this.config.sshTarget.remotePath
+					? `${this.config.sshTarget.host}:${this.config.sshTarget.remotePath}`
+					: this.config.sshTarget.host;
+				try {
+					recordRecentWorkspace(rawTarget, {
+						...(this.config.mode === "ssh-persist"
+							? { persist: true, persistSession: this.config.persistSession }
+							: {}),
+					});
+				} catch {
+					// Ignore hosts.json write errors in read-only sandboxes.
+				}
+			}
+
+			const reattachNote = transport.metadata.reattached ? " (reattached)" : "";
+			const modelStr = state.model ? `${state.model.provider}/${state.model.id}` : "no model";
+			if (this.state.items.length === 0) {
+				// Keep startup view clean; show connection confirmation as a subtle toast.
+				this.showToast(`Connected ${transport.metadata.label}${reattachNote} · ${modelStr}`);
+			} else {
+				this.addSystemMessage(
+					"info",
+					`Connected to ${transport.metadata.label}${reattachNote} · model=${modelStr} · session=${state.sessionId.slice(0, 8)}`,
+				);
+			}
 			this.renderer.setWindowTitle(`pi-ssh-rpc — ${transport.metadata.label}`);
 			this.scheduleRender();
 		} catch (err) {
@@ -860,6 +892,11 @@ export class PiTuiApp {
 				this.scheduleRender();
 				return true;
 			}
+			case "/resume":
+			case "/sessions": {
+				await this.openSessionPicker(arg === "all");
+				return true;
+			}
 			case "/model": {
 				await this.openModelPicker();
 				return true;
@@ -930,6 +967,125 @@ export class PiTuiApp {
 			if (this.activeBashTool === tool) this.activeBashTool = null;
 			this.scheduleRender();
 		}
+	}
+
+	private async openSessionPicker(showAllDirs = false): Promise<void> {
+		if (!this.client.isConnected) {
+			this.addSystemMessage("error", "Not connected to Pi host.");
+			this.scheduleRender();
+			return;
+		}
+		this.showToast("Loading sessions from Pi host...");
+		this.scheduleRender();
+
+		let sessions: PiSessionSummary[] = [];
+		try {
+			if (this.config.mode === "local") {
+				sessions = listLocalPiSessions(showAllDirs ? undefined : this.config.cwd);
+			} else if (this.config.sshTarget) {
+				sessions = await listRemotePiSessions(this.config.sshTarget, {
+					filterCwd: showAllDirs ? undefined : this.config.sshTarget.remotePath,
+					sshBin: this.config.sshBin,
+					sshOptions: this.config.sshOptions,
+					controlMaster: this.config.controlMaster,
+				});
+			}
+		} catch (err) {
+			this.addSystemMessage("error", `Failed to load sessions: ${err instanceof Error ? err.message : String(err)}`);
+			this.scheduleRender();
+			return;
+		}
+
+		const activePath = this.state.sessionState?.sessionFile;
+		type Entry = { label: string; run: () => void };
+		const entries: Entry[] = [
+			{
+				label: "+ New blank session",
+				run: () => {
+					void this.client
+						.newSession()
+						.then(async (res) => {
+							if (res.cancelled) {
+								this.showToast("New session cancelled by extension.");
+							} else {
+								this.state.items = [];
+								this.state.scrollOffset = 0;
+								await this.refreshStateAndStats();
+								this.showToast("Started a new blank session.");
+							}
+							this.scheduleRender();
+						})
+						.catch((err) => {
+							this.addSystemMessage("error", `Failed to create session: ${err instanceof Error ? err.message : String(err)}`);
+							this.scheduleRender();
+						});
+				},
+			},
+		];
+
+		for (const s of sessions) {
+			const isCurrent = activePath && s.path === activePath;
+			const title = s.name?.trim() || s.firstMessage || `Session ${s.id.slice(0, 8)}`;
+			const age = formatRelativeTime(s.modifiedMs);
+			const dirSuffix = showAllDirs && s.cwd ? ` · ${s.cwd.split("/").slice(-2).join("/")}` : "";
+			const label = `${isCurrent ? "● " : "  "}${title.slice(0, 62)}  (${age} · ${s.messageCount} msgs${dirSuffix})`;
+			entries.push({
+				label,
+				run: () => {
+					if (isCurrent) {
+						this.showToast("Already on this session.");
+						this.scheduleRender();
+						return;
+					}
+					this.showToast("Switching session...");
+					this.scheduleRender();
+					void this.client
+						.switchSession(s.path)
+						.then(async (res) => {
+							if (res.cancelled) {
+								this.showToast("Session switch cancelled by extension.");
+								this.scheduleRender();
+								return;
+							}
+							const msgRes = await this.client.getMessages();
+							this.state.items = [];
+							this.hydrateMessages(msgRes.messages);
+							this.state.scrollOffset = 0;
+							await this.refreshStateAndStats();
+							this.showToast(`Switched to session ${s.id.slice(0, 8)}`);
+							this.scheduleRender();
+						})
+						.catch((err) => {
+							this.addSystemMessage("error", `Switch session failed: ${err instanceof Error ? err.message : String(err)}`);
+							this.scheduleRender();
+						});
+				},
+			});
+		}
+
+		if (!showAllDirs && this.config.sshTarget?.remotePath) {
+			entries.push({
+				label: "… Show sessions from all directories on this host",
+				run: () => {
+					void this.openSessionPicker(true);
+				},
+			});
+		}
+
+		const hostLabel = this.config.sshTarget ? `on ${this.config.sshTarget.host}` : "Local";
+		this.openModal({
+			kind: "select",
+			title: `Resume Session (${hostLabel} · ${sessions.length} found)`,
+			options: entries.map((e) => e.label),
+			selectedIndex: 0,
+			searchable: true,
+			filterQuery: "",
+			onResolve: (choice) => {
+				if (!choice) return;
+				const match = entries.find((e) => e.label === choice);
+				match?.run();
+			},
+		});
 	}
 
 	private async openModelPicker(): Promise<void> {
@@ -1230,6 +1386,23 @@ export class PiTuiApp {
 			return;
 		}
 
+		if (first === "default") {
+			const val = parts[1];
+			if (!val || val === "clear" || val === "none") {
+				setDefaultHost(null);
+				this.addSystemMessage("info", "Cleared default SSH host. /ssh will open the host picker.");
+			} else {
+				try {
+					const saved = setDefaultHost(val);
+					this.addSystemMessage("info", `Set default SSH workspace to '${saved?.name}' (${saved?.target}).`);
+				} catch (err) {
+					this.addSystemMessage("error", err instanceof Error ? err.message : String(err));
+				}
+			}
+			this.scheduleRender();
+			return;
+		}
+
 		if (first === "remove" || first === "rm") {
 			const name = parts[1];
 			if (!name) {
@@ -1388,22 +1561,97 @@ export class PiTuiApp {
 		});
 	}
 
-	private promptCustomRemotePath(hostAlias: string): void {
-		this.openModal({
-			kind: "input",
-			title: `Remote path on '${hostAlias}' (optional, Enter for $HOME)`,
-			placeholder: "~/projects/...",
-			value: "",
-			onResolve: (pathVal) => {
-				if (pathVal === null) return;
-				const remotePath = pathVal.trim() || undefined;
-				void this.switchConnection({
-					...this.config,
-					mode: this.config.persistSession ? "ssh-persist" : "ssh",
-					sshTarget: { host: hostAlias, ...(remotePath ? { remotePath } : {}) },
+	private promptCustomRemotePath(hostAlias: string, startPath = "~"): void {
+		this.showToast(`Browsing ${hostAlias}:${startPath}...`);
+		this.scheduleRender();
+		void listRemoteDirectories(
+			{ host: hostAlias },
+			startPath,
+			{ sshBin: this.config.sshBin, sshOptions: this.config.sshOptions, controlMaster: this.config.controlMaster },
+		)
+			.then((listing) => {
+				type Entry = { label: string; run: () => void };
+				const entries: Entry[] = [
+					{
+						label: `✓ Open current directory (${listing.displayCwd})`,
+						run: () => {
+							void this.switchConnection({
+								...this.config,
+								mode: "ssh",
+								sshTarget: { host: hostAlias, remotePath: listing.displayCwd },
+								persistSession: undefined,
+							});
+						},
+					},
+				];
+				if (listing.parent) {
+					entries.push({
+						label: `..  (up to ${listing.parent})`,
+						run: () => this.promptCustomRemotePath(hostAlias, listing.parent!),
+					});
+				}
+				for (const d of listing.dirs) {
+					const nextPath = listing.displayCwd === "~" ? `~/${d}` : `${listing.displayCwd.replace(/\/+$/, "")}/${d}`;
+					entries.push({
+						label: `📁 ${d}/`,
+						run: () => this.promptCustomRemotePath(hostAlias, nextPath),
+					});
+				}
+				entries.push({
+					label: "✎ Type path manually...",
+					run: () => {
+						this.openModal({
+							kind: "input",
+							title: `Remote path on '${hostAlias}' (Enter for $HOME)`,
+							placeholder: "~/projects/...",
+							value: listing.displayCwd === "~" ? "" : listing.displayCwd,
+							onResolve: (pathVal) => {
+								if (pathVal === null) return;
+								const remotePath = pathVal.trim() || undefined;
+								void this.switchConnection({
+									...this.config,
+									mode: "ssh",
+									sshTarget: { host: hostAlias, ...(remotePath ? { remotePath } : {}) },
+									persistSession: undefined,
+								});
+							},
+						});
+					},
 				});
-			},
-		});
+
+				this.openModal({
+					kind: "select",
+					title: `Browse ${hostAlias}:${listing.displayCwd}`,
+					options: entries.map((e) => e.label),
+					selectedIndex: 0,
+					searchable: true,
+					filterQuery: "",
+					onResolve: (choice) => {
+						if (!choice) return;
+						const match = entries.find((e) => e.label === choice);
+						match?.run();
+					},
+				});
+			})
+			.catch(() => {
+				// Fallback to manual input if folder listing fails
+				this.openModal({
+					kind: "input",
+					title: `Remote path on '${hostAlias}' (Enter for $HOME)`,
+					placeholder: "~/projects/...",
+					value: "",
+					onResolve: (pathVal) => {
+						if (pathVal === null) return;
+						const remotePath = pathVal.trim() || undefined;
+						void this.switchConnection({
+							...this.config,
+							mode: "ssh",
+							sshTarget: { host: hostAlias, ...(remotePath ? { remotePath } : {}) },
+							persistSession: undefined,
+						});
+					},
+				});
+			});
 	}
 
 	private async switchConnection(nextConfig: ConnectionConfig): Promise<void> {

@@ -2,27 +2,23 @@
  * Official Pi Coding Agent Extension: Full Server-Hosted SSH Remote Mode (/ssh)
  *
  * Install as a standard Pi package:
- *   pi install git:github.com/<owner>/pi-ssh-rpc
- *   # or local path:
- *   pi install /path/to/pi-ssh-rpc
+ *   pi install git:github.com/xi-rong/pi-ssh-rpc
  *
  * Inside official `pi`:
- *   /ssh                          Open Codex-style SSH host picker & connect
- *   /ssh lab:~/projects/app       Connect directly to remote server-hosted Pi
- *   /ssh add lab user@host:~/dir  Save an SSH connection profile
- *   /ssh remove lab               Remove a saved profile
- *   /ssh sessions lab             List live --persist sessions on remote host
- *   /ssh kill lab work            Stop a live --persist session on remote host
+ *   /ssh                                    Connect to default host, or open recent/SSH host picker
+ *   /ssh list                               Always open host & workspace picker
+ *   /ssh last                               One-step jump to most recently used remote workspace
+ *   /ssh <alias|host[:/path]>               Connect directly (starts a NEW session by default)
+ *   /ssh <target> --persist [name]          Connect with server-side persistent UDS broker
+ *   /ssh default <alias|target|clear>       Set or clear default remote host for instant `/ssh`
+ *   /ssh add <alias> <target> [--persist]   Save a named SSH profile
+ *   /ssh remove <alias>                     Remove a saved profile
+ *   /ssh sessions <host>                    List live --persist sessions on remote host
+ *   /ssh kill <host> <name>                 Stop a live --persist session on remote host
  *
- * Also supports startup flags:
- *   pi --ssh lab:~/projects/app
- *   pi --ssh lab:~/projects/app --ssh-persist work
- *
- * Architecture:
- *   Uses Pi's official interactive terminal handoff (`ctx.ui.custom` + `tui.stop()` /
- *   `tui.start()`), suspending the local Pi TUI and attaching our zero-latency local
- *   RPC TUI to a 100% server-hosted `pi --mode rpc` over SSH (or persistent UDS broker).
- *   Typing `/local` (or `/detach` / `/exit`) returns cleanly to your native local Pi session.
+ * Startup flags:
+ *   pi --ssh devbox:~/projects/myapp
+ *   pi --ssh devbox:~/projects/myapp --ssh-persist work
  */
 
 import { spawnSync } from "node:child_process";
@@ -30,17 +26,19 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	discoverSshConfigHosts,
+	getDefaultHost,
+	getLastUsedHost,
 	loadSavedHosts,
+	recordRecentWorkspace,
 	removeSavedHost,
 	resolveHostProfile,
+	setDefaultHost,
 	upsertSavedHost,
 } from "../src/config/hosts.ts";
 import { killRemotePersistSession, listRemotePersistSessions } from "../src/transport/ssh-persist.ts";
+import { listRemoteDirectories } from "../src/transport/ssh-remote-ops.ts";
 import { parseSshTarget } from "../src/transport/ssh-spec.ts";
 
-// Minimal structural types matching Pi's ExtensionAPI so this package has ZERO runtime
-// dependencies and works across both `@earendil-works/pi-coding-agent` and
-// `@mariozechner/pi-coding-agent`.
 export interface PiTuiHandle {
 	stop(): void;
 	start(): void;
@@ -97,12 +95,20 @@ function defaultRunRemoteShell(cliArgs: string[]): number | null {
 	return result.status;
 }
 
+function updateLocalStatusHint(ctx: PiExtensionContext): void {
+	const def = getDefaultHost();
+	if (def) {
+		ctx.ui.setStatus?.("ssh", `SSH default: ${def.target}`);
+	} else {
+		ctx.ui.setStatus?.("ssh", undefined);
+	}
+}
+
 async function launchRemoteSession(
 	ctx: PiExtensionContext,
 	rawTarget: string,
 	options: { persist?: string; runRemoteShell: (cliArgs: string[]) => number | null },
 ): Promise<void> {
-	// Recursion & headless guard: never launch interactive TUI when running inside remote `pi --mode rpc`.
 	if (ctx.mode !== "tui") {
 		ctx.ui.notify("Remote /ssh TUI requires interactive Pi TUI mode.", "warning");
 		return;
@@ -127,10 +133,61 @@ async function launchRemoteSession(
 		return { render: () => [], invalidate: () => {} };
 	});
 
+	updateLocalStatusHint(ctx);
 	if (exitCode && exitCode !== 0) {
 		ctx.ui.notify(`Remote SSH session exited with code ${exitCode}.`, "warning");
 	} else {
 		ctx.ui.notify("Returned to local Pi session.", "info");
+	}
+}
+
+/**
+ * Interactive Codex-style remote directory browser over SSH (reuses ControlMaster so
+ * navigating folders feels instant and removes the need to type remote paths manually).
+ */
+async function browseRemoteDirectory(ctx: PiExtensionContext, hostAlias: string, startPath = "~"): Promise<string | undefined> {
+	let currentPath = startPath;
+
+	while (true) {
+		try {
+			const listing = await listRemoteDirectories({ host: hostAlias }, currentPath);
+			const options: string[] = [`✓ Open current directory (${listing.displayCwd})`];
+			if (listing.parent) {
+				options.push(`..  (up to ${listing.parent})`);
+			}
+			for (const d of listing.dirs) {
+				options.push(`📁 ${d}/`);
+			}
+			options.push("✎ Type path manually...");
+
+			const picked = await ctx.ui.select(`Browse ${hostAlias}:${listing.displayCwd}`, options);
+			if (!picked) return undefined;
+
+			if (picked.startsWith("✓ Open current directory")) {
+				return listing.displayCwd;
+			}
+			if (picked.startsWith("..  (up to ") && listing.parent) {
+				currentPath = listing.parent;
+				continue;
+			}
+			if (picked.startsWith("✎ Type path manually")) {
+				const manual = await ctx.ui.input(
+					`Remote directory on '${hostAlias}' (empty for $HOME)`,
+					listing.displayCwd === "~" ? "~/projects/..." : listing.displayCwd,
+				);
+				if (manual === undefined) return undefined;
+				return manual.trim() || "~";
+			}
+			if (picked.startsWith("📁 ")) {
+				const dirName = picked.slice("📁 ".length).replace(/\/$/, "");
+				currentPath = listing.displayCwd === "~" ? `~/${dirName}` : `${listing.displayCwd.replace(/\/+$/, "")}/${dirName}`;
+			}
+		} catch {
+			// Fallback cleanly to direct text input if SSH folder listing fails
+			const manual = await ctx.ui.input(`Remote directory on '${hostAlias}' (empty for $HOME)`, "~/projects/...");
+			if (manual === undefined) return undefined;
+			return manual.trim() || "~";
+		}
 	}
 }
 
@@ -144,53 +201,54 @@ async function handleSshPicker(
 	type Choice = { label: string; run: () => Promise<void> };
 	const choices: Choice[] = [];
 
+	// 1. Saved & recently used workspaces first (MRU order, 1 keypress Enter to connect!)
 	for (const p of saved) {
+		const tag = p.isDefault ? "★ default" : "recent";
+		const persistTag = p.persist ? ` · persist:${p.persistSession ?? "default"}` : "";
 		choices.push({
-			label: `[saved] ${p.name} → ${p.target}${p.persist ? ` (persist:${p.persistSession ?? "default"})` : ""}`,
-			run: () => launchRemoteSession(ctx, p.name, { runRemoteShell }),
+			label: `[${tag}] ${p.target}${persistTag}`,
+			run: () =>
+				launchRemoteSession(ctx, p.name, {
+					...(p.persist ? { persist: p.persistSession ?? "default" } : {}),
+					runRemoteShell,
+				}),
 		});
 	}
 
+	// 2. Auto-discovered ~/.ssh/config hosts with interactive remote folder browser
 	for (const h of discovered) {
 		const desc = [h.user ? `${h.user}@` : "", h.hostname ?? h.alias, h.port ? `:${h.port}` : ""].join("");
 		choices.push({
-			label: `[~/.ssh/config] ${h.alias} (${desc})`,
+			label: `[ssh] ${h.alias} (${desc}) — browse folders...`,
 			run: async () => {
-				const remotePath = await ctx.ui.input(
-					`Remote directory on '${h.alias}' (leave empty for $HOME)`,
-					"~/projects/...",
-				);
-				if (remotePath === undefined) return;
-				const fullTarget = remotePath.trim() ? `${h.alias}:${remotePath.trim()}` : h.alias;
-				await launchRemoteSession(ctx, fullTarget, { persist: h.alias, runRemoteShell });
+				const pickedPath = await browseRemoteDirectory(ctx, h.alias, "~");
+				if (!pickedPath) return;
+				const fullTarget = pickedPath === "~" ? h.alias : `${h.alias}:${pickedPath}`;
+				recordRecentWorkspace(fullTarget);
+				// Start a NEW fresh session by default (users can `/resume` anytime inside).
+				await launchRemoteSession(ctx, fullTarget, { runRemoteShell });
 			},
 		});
 	}
 
+	// 3. Add custom target manually
 	choices.push({
-		label: "+ Add & connect new SSH host (auto-saved)...",
+		label: "+ Add & connect custom SSH target...",
 		run: async () => {
-			const input = await ctx.ui.input(
-				"SSH target (user@host:/remote/path or alias:/path)",
-				"devbox:~/projects/myapp",
-			);
+			const input = await ctx.ui.input("SSH target (user@host:/path or alias:/path)", "devbox:~/projects/myapp");
 			if (!input?.trim()) return;
 			const targetStr = input.trim();
 			try {
-				const parsed = parseSshTarget(targetStr);
-				const autoName = parsed.remotePath
-					? `${parsed.host.replace(/^.*@/, "")}-${parsed.remotePath.split("/").filter(Boolean).pop() ?? "home"}`
-					: parsed.host.replace(/^.*@/, "");
-				upsertSavedHost({ name: autoName, target: targetStr, persist: true, persistSession: autoName });
-				ctx.ui.notify(`Saved SSH profile '${autoName}' → ${targetStr}`, "info");
-				await launchRemoteSession(ctx, autoName, { runRemoteShell });
+				parseSshTarget(targetStr);
+				recordRecentWorkspace(targetStr);
+				await launchRemoteSession(ctx, targetStr, { runRemoteShell });
 			} catch (err) {
 				ctx.ui.notify(err instanceof Error ? err.message : String(err), "error");
 			}
 		},
 	});
 
-	const selected = await ctx.ui.select("SSH Remote Pi (100% Server-Hosted)", choices.map((c) => c.label));
+	const selected = await ctx.ui.select("SSH Remote Pi (Server-Hosted · New Session)", choices.map((c) => c.label));
 	if (!selected) return;
 	const match = choices.find((c) => c.label === selected);
 	if (match) {
@@ -203,7 +261,7 @@ export function createSshRemoteExtension(options: ExtensionOptions = {}) {
 
 	return function sshRemoteExtension(pi: PiExtensionAPI): void {
 		pi.registerFlag("ssh", {
-			description: "Launch directly into 100% server-hosted remote Pi over SSH (e.g. --ssh lab:~/proj)",
+			description: "Launch into server-hosted remote Pi over SSH",
 			type: "string",
 		});
 
@@ -214,6 +272,7 @@ export function createSshRemoteExtension(options: ExtensionOptions = {}) {
 
 		pi.on("session_start", async (_event, ctx) => {
 			if (ctx.mode !== "tui") return;
+			updateLocalStatusHint(ctx);
 			const initialSsh = pi.getFlag("ssh");
 			if (typeof initialSsh === "string" && initialSsh.trim()) {
 				const persistFlag = pi.getFlag("ssh-persist");
@@ -225,7 +284,7 @@ export function createSshRemoteExtension(options: ExtensionOptions = {}) {
 		});
 
 		pi.registerCommand("ssh", {
-			description: "Connect to a server-hosted remote Pi over SSH (/ssh, /ssh <target>, /ssh add|remove|sessions|kill)",
+			description: "Remote Pi over SSH",
 			handler: async (args, ctx) => {
 				if (ctx.mode !== "tui") {
 					ctx.ui.notify("/ssh requires interactive Pi TUI mode.", "warning");
@@ -234,12 +293,61 @@ export function createSshRemoteExtension(options: ExtensionOptions = {}) {
 
 				const trimmed = (args ?? "").trim();
 				if (!trimmed) {
+					// If user configured a default SSH host (`/ssh default ...`), jump straight in!
+					const def = getDefaultHost();
+					if (def) {
+						await launchRemoteSession(ctx, def.name, {
+							...(def.persist ? { persist: def.persistSession ?? "default" } : {}),
+							runRemoteShell,
+						});
+						return;
+					}
 					await handleSshPicker(ctx, runRemoteShell);
 					return;
 				}
 
 				const parts = trimmed.split(/\s+/);
 				const sub = parts[0]!.toLowerCase();
+
+				if (sub === "list" || sub === "switch") {
+					await handleSshPicker(ctx, runRemoteShell);
+					return;
+				}
+
+				if (sub === "last") {
+					const last = getLastUsedHost();
+					if (!last) {
+						ctx.ui.notify("No recent SSH workspace saved yet. Opening picker...", "info");
+						await handleSshPicker(ctx, runRemoteShell);
+						return;
+					}
+					await launchRemoteSession(ctx, last.name, {
+						...(last.persist ? { persist: last.persistSession ?? "default" } : {}),
+						runRemoteShell,
+					});
+					return;
+				}
+
+				if (sub === "default") {
+					const val = parts[1];
+					if (!val || val === "clear" || val === "none") {
+						setDefaultHost(null);
+						updateLocalStatusHint(ctx);
+						ctx.ui.notify("Cleared default SSH host. /ssh will open the workspace picker.", "info");
+					} else {
+						try {
+							const saved = setDefaultHost(val);
+							updateLocalStatusHint(ctx);
+							ctx.ui.notify(
+								`Default SSH workspace set to '${saved?.target}'. Plain /ssh now connects immediately (use /ssh list to switch).`,
+								"info",
+							);
+						} catch (err) {
+							ctx.ui.notify(err instanceof Error ? err.message : String(err), "error");
+						}
+					}
+					return;
+				}
 
 				if (sub === "add") {
 					const name = parts[1];
@@ -276,6 +384,7 @@ export function createSshRemoteExtension(options: ExtensionOptions = {}) {
 						return;
 					}
 					const ok = removeSavedHost(name);
+					updateLocalStatusHint(ctx);
 					ctx.ui.notify(ok ? `Removed SSH profile '${name}'.` : `SSH profile '${name}' not found.`, ok ? "info" : "warning");
 					return;
 				}

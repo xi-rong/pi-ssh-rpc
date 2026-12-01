@@ -115,8 +115,12 @@ pi
 Slash commands inside native `pi`:
 
 ```text
-/ssh                                            # Open Codex-style SSH host picker (~/.ssh/config + saved hosts)
-/ssh devbox:~/projects/myapp                    # Direct connect to remote project directory
+/ssh                                            # Connect to default host, or open recent workspaces & SSH folder browser
+/ssh list                                       # Always open workspace & SSH host picker
+/ssh last                                       # One-step jump to most recently used remote workspace
+/ssh default devbox:~/projects/myapp            # Pin default remote workspace (plain /ssh connects immediately)
+/ssh default clear                              # Clear default host
+/ssh devbox:~/projects/myapp                    # Direct connect & start a new fresh remote session
 /ssh devbox:~/projects/myapp --persist work     # Connect with persistent server-side UDS broker
 /ssh add devbox user@host:~/projects --persist  # Save a reusable SSH profile
 /ssh remove devbox                              # Remove a saved profile
@@ -136,6 +140,7 @@ pi --ssh devbox:~/projects/myapp --ssh-persist work
 | Shortcut / Command | Description |
 |---|---|
 | `/` | Opens live slash-command dropdown (`↑/↓` select, `Enter` run, `Tab` complete) |
+| `/resume` or `/sessions` | Searchable remote session picker — switch any historical remote session or start a new one |
 | `Ctrl+P` or `/model` | Searchable remote model picker (lists models configured on the remote host) |
 | `Shift+Tab` or `/thinking` | Cycle or pick thinking/reasoning level on the remote host |
 | `/skill` or `/skills` | Searchable picker for remote skills, prompt templates, and extension commands |

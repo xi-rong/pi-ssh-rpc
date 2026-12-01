@@ -26,6 +26,11 @@ export const ANSI = {
 	fgBrightYellow: "\x1b[93m",
 	fgBrightRed: "\x1b[91m",
 	fgBrightWhite: "\x1b[97m",
+	fgMutedBlue: "\x1b[38;5;68m",
+	fgSoftCyan: "\x1b[38;5;110m",
+	fgSoftPurple: "\x1b[38;5;176m",
+	fgSoftGreen: "\x1b[38;5;114m",
+	fgSoftYellow: "\x1b[38;5;222m",
 	bgBlue: "\x1b[44m",
 	bgCyan: "\x1b[46m",
 	bgGreen: "\x1b[42m",
@@ -208,16 +213,16 @@ export function renderMarkdownLines(markdown: string, maxWidth: number): string[
 		if (inCodeFence) {
 			const codeWrapped = wrapAnsiLine(raw, Math.max(8, maxWidth - 2));
 			for (const w of codeWrapped) {
-				out.push(`${ANSI.fgGray}│ ${ANSI.fgBrightYellow}${w}${ANSI.reset}`);
+				out.push(`${ANSI.fgGray}│ ${ANSI.fgWhite}${w}${ANSI.reset}`);
 			}
 			continue;
 		}
 
-		// Headings
+		// Headings (calm accent without heavy bolding, matching native Pi)
 		const heading = raw.match(/^(#{1,4})\s+(.*)$/);
 		if (heading) {
 			const text = heading[2] ?? "";
-			const styled = `${ANSI.bold}${ANSI.fgBrightCyan}${text}${ANSI.reset}`;
+			const styled = `${ANSI.fgSoftCyan}${text}${ANSI.reset}`;
 			out.push(...wrapAnsiLine(styled, maxWidth));
 			continue;
 		}
@@ -243,7 +248,7 @@ export function renderMarkdownLines(markdown: string, maxWidth: number): string[
 		if (bullet) {
 			const indent = bullet[1] ?? "";
 			const body = formatInlineMarkdown(bullet[3] ?? "");
-			const styled = `${indent}${ANSI.fgCyan}•${ANSI.reset} ${body}`;
+			const styled = `${indent}${ANSI.fgSoftCyan}•${ANSI.reset} ${body}`;
 			out.push(...wrapAnsiLine(styled, maxWidth));
 			continue;
 		}
@@ -262,9 +267,9 @@ function formatInlineMarkdown(line: string): string {
 	return parts
 		.map((part) => {
 			if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
-				return `${ANSI.fgBrightYellow}${part.slice(1, -1)}${ANSI.reset}`;
+				return `${ANSI.fgSoftCyan}${part.slice(1, -1)}${ANSI.reset}`;
 			}
-			return part.replace(/\*\*([^*]+)\*\*/g, `${ANSI.bold}$1${ANSI.reset}`);
+			return part.replace(/\*\*([^*]+)\*\*/g, `${ANSI.fgBrightWhite}$1${ANSI.reset}`);
 		})
 		.join("");
 }
