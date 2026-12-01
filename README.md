@@ -37,28 +37,22 @@
 
 ## 架构一览
 
-```text
-┌──────────────────────────────────────────────────────────────────────┐
-│  本地机器 (macOS / Linux)                                             │
-│                                                                      │
-│   官方 pi (输入 /ssh) ──▶ tui.stop() 移交终端 ──▶ pi-ssh-rpc 本地 TUI  │
-│                                  ▲                ├─ 0ms 本地编辑/粘贴 │
-│                                  │ (/local 返回)   ├─ 本地滚动/模糊搜索  │
-│                                  └────────────────┤─ 严格 LF JSONL    │
-└───────────────────────────────────────────────────┼─────────┬────────┘
-                                                    │ SSH -T -e none
-                                                    │ ControlMaster 复用
-                                                    ▼
-┌──────────────────────────────────────────────────────────────────────┐
-│  远端服务器（只需装官方 pi，无需安装本插件，无需 tmux / socat / 开放端口） │
-│                                                                      │
-│   直连模式:  SSH stdin/stdout ──────────────────▶ pi --mode rpc      │
-│   保活模式:  SSH ──▶ broker.mjs (~/.pi-ssh-rpc/*.sock, 0600) ──▶ pi rpc  │
-│                                                    ├─ LLM API & 鉴权  │
-│                                                    ├─ Session 会话    │
-│                                                    ├─ Skills & 扩展   │
-│                                                    └─ read/write/bash │
-└──────────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TD
+    subgraph Local["本地机器 (macOS / Linux)"]
+        direction LR
+        NativePi["官方 Pi TUI"] -- "输入 /ssh · tui.stop()" --> Shell["pi-ssh-rpc 本地 TUI\n0ms 本地编辑 · 本地滚动 · 严格 LF JSONL"]
+        Shell -- "输入 /local · tui.start()" --> NativePi
+    end
+
+    subgraph Remote["远端服务器 (仅需官方 pi · 无需本插件 / tmux / socat / 开放端口)"]
+        direction TB
+        Direct["直连模式: SSH stdio 管道"] --> PiRpc["pi --mode rpc\nLLM API 与鉴权 · Sessions · Skills 与扩展 · read/write/bash"]
+        Persist["保活模式: broker.mjs\n~/.pi-ssh-rpc/sessions/*.sock (0600)"] --> PiRpc
+    end
+
+    Shell <== "SSH (-T -e none · ControlMaster 复用)\n纯 JSONL 协议流" ==> Direct
+    Shell <== "SSH (--persist 断网/休眠保活重连)" ==> Persist
 ```
 
 ---

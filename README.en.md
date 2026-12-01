@@ -37,28 +37,22 @@ Bringing a **Codex Desktop / CLI-style SSH remote experience** to Pi Coding Agen
 
 ## Architecture
 
-```text
-┌─────────────────────────────────────────────────────────────────────────┐
-│  Local Machine (macOS / Linux)                                          │
-│                                                                         │
-│   Official `pi` (/ssh) ──▶ tui.stop() handoff ──▶ pi-ssh-rpc Local TUI  │
-│                              ▲                    ├─ 0ms typing/paste   │
-│                              │ (/local returns)   ├─ local scroll/modal │
-│                              └────────────────────┤─ strict LF JSONL    │
-└───────────────────────────────────────────────────┼─────────┬───────────┘
-                                                    │ ssh -T -e none
-                                                    │ ControlMaster mux
-                                                    ▼
-┌─────────────────────────────────────────────────────────────────────────┐
-│  Remote Server (only needs official `pi` — no plugin, no tmux/socat)    │
-│                                                                         │
-│   Direct mode:  SSH stdin/stdout ─────────────────▶ pi --mode rpc       │
-│   Persist mode: SSH ──▶ broker.mjs (~/.pi-ssh-rpc/*.sock, 0600) ──▶ pi rpc  │
-│                                                     ├─ LLM API & auth   │
-│                                                     ├─ Sessions         │
-│                                                     ├─ Skills & ext.    │
-│                                                     └─ read/write/bash  │
-└─────────────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TD
+    subgraph Local["Local Machine (macOS / Linux)"]
+        direction LR
+        NativePi["Official Pi TUI"] -- "/ssh · tui.stop()" --> Shell["pi-ssh-rpc Local TUI\n0ms local editing · local scroll · strict LF JSONL"]
+        Shell -- "/local · tui.start()" --> NativePi
+    end
+
+    subgraph Remote["Remote Server (Only needs official pi · no plugin / tmux / socat / TCP ports)"]
+        direction TB
+        Direct["Direct Mode: SSH stdio pipe"] --> PiRpc["pi --mode rpc\nLLM API & Auth · Sessions · Skills & Extensions · read/write/bash"]
+        Persist["Persist Mode: broker.mjs\n~/.pi-ssh-rpc/sessions/*.sock (0600)"] --> PiRpc
+    end
+
+    Shell <== "SSH (-T -e none · ControlMaster mux)\nJSONL RPC stream" ==> Direct
+    Shell <== "SSH (--persist · survives sleep/drops)" ==> Persist
 ```
 
 ---
