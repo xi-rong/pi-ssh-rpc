@@ -1,0 +1,53 @@
+{
+  "name": "pi-ssh-rpc",
+  "version": "0.1.0",
+  "description": "Zero-latency local CLI/TUI & official Pi package for 100% server-hosted remote Pi over SSH RPC (with /ssh switching & persistent reattachable sessions)",
+  "type": "module",
+  "license": "MIT",
+  "author": "xi-rong",
+  "homepage": "https://github.com/xi-rong/pi-ssh-rpc#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xi-rong/pi-ssh-rpc.git"
+  },
+  "bugs": {
+    "url": "https://github.com/xi-rong/pi-ssh-rpc/issues"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/ssh-remote.ts"
+    ]
+  },
+  "bin": {
+    "pi-ssh-rpc": "./bin/pi-ssh-rpc.mjs"
+  },
+  "files": [
+    "bin/",
+    "extensions/",
+    "src/",
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "README.en.md"
+  ],
+  "scripts": {
+    "start": "node ./bin/pi-ssh-rpc.mjs",
+    "install:local": "mkdir -p \"$HOME/.local/bin\" && chmod +x ./bin/pi-ssh-rpc.mjs && ln -sf \"$PWD/bin/pi-ssh-rpc.mjs\" \"$HOME/.local/bin/pi-ssh-rpc\"",
+    "test": "node --test test/*.test.ts",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "keywords": [
+    "pi-package",
+    "pi",
+    "coding-agent",
+    "rpc",
+    "ssh",
+    "remote",
+    "tui",
+    "cli"
+  ]
+}
